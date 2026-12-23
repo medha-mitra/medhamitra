@@ -94,7 +94,7 @@ export const studyService = {
   async report(input: { userId: string; questionId: string; testId?: string; reason: ReportReason; note: string }): Promise<void> {
     await latency(300, 500);
     const r: QuestionReport = { ...input, note: input.note.trim(), id: uid('r'), status: 'open', createdAt: new Date().toISOString() };
-    db.write((d) => ({ ...d, reports: [r, ...d.reports] }));
+    await live.save((d) => ({ ...d, reports: [r, ...d.reports] }));
   },
   async listReports(): Promise<(QuestionReport & { question?: Question; reporter: string })[]> {
     await latency();
@@ -104,7 +104,7 @@ export const studyService = {
   openReportCount: () => db.read().reports.filter((r) => r.status === 'open').length,
   async resolveReport(id: string): Promise<void> {
     await latency(150, 300);
-    db.write((d) => ({ ...d, reports: d.reports.map((r) => (r.id === id ? { ...r, status: 'resolved' } : r)) }));
+    await live.save((d) => ({ ...d, reports: d.reports.map((r) => (r.id === id ? { ...r, status: 'resolved' } : r)) }));
   },
 };
 

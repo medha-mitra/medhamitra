@@ -5,7 +5,7 @@ import { TodaysQuiz } from './todays-quiz';
 
 export function QuizPage() {
   const facts = [
-    { icon: LuListChecks, title: 'Five questions', text: 'Four multiple-choice questions from different subjects, and one you answer in your own words.' },
+    { icon: LuListChecks, title: 'New questions first', text: 'Questions added today come first, then a daily mix from different subjects. Choose a language, and a category if you like.' },
     { icon: LuClock, title: 'About three minutes', text: 'No timer. Take as long as you like and change answers before you submit.' },
     { icon: LuKeyboard, title: 'Typed answers are forgiving', text: 'Capital letters and small spelling slips are accepted.' },
     { icon: LuUserCheck, title: 'No sign-in needed', text: 'Your result shows right here. Sign up if you want to keep your scores.' },
@@ -13,8 +13,8 @@ export function QuizPage() {
   return (
     <>
       <PageHeader crumbs={[{ label: 'Home', to: '/' }, { label: 'Today’s quiz' }]} title="Today’s quiz"
-        description="A fresh five-question quiz every morning, open to everyone. Answer, submit and see the right answers straight away." />
-      <PageContainer className="grid grid-cols-1 gap-10 py-10 sm:py-14 lg:grid-cols-[1.15fr_1fr]">
+        description="A fresh quiz every morning, open to everyone. Answer, submit and see the right answers straight away." />
+      <PageContainer className="grid grid-cols-1 gap-10 py-10 sm:py-14 lg:grid-cols-[1.15fr_1fr] [&>*]:min-w-0">
         <TodaysQuiz />
         <aside className="space-y-6">
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface">

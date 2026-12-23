@@ -66,7 +66,10 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const u = data?.user;
   const row = useQuery(() => adminService.listUsers(), [id]).data?.find((x) => x.id === id);
   const act = async (patch: Parameters<typeof adminService.updateUser>[1], msg: string) => {
-    setBusy(true); await adminService.updateUser(id, patch); setBusy(false); toast({ tone: 'success', title: msg });
+    setBusy(true);
+    try { await adminService.updateUser(id, patch); toast({ tone: 'success', title: msg }); }
+    catch (e) { toast({ tone: 'error', title: 'Couldn’t save the change', description: (e as Error).message }); }
+    finally { setBusy(false); }
   };
   return (
     <Sheet open onClose={onClose} side="right" title="User details">

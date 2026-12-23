@@ -1,4 +1,4 @@
--- Access-rule checks used while writing the migrations. Run against a scratch database after 0001-0003
+-- Access-rule checks used while writing the migrations. Run against a scratch database after all migrations except 0004 (starter content)
 -- (needs the Supabase roles anon/authenticated and auth.uid()). Every line should end in 'true' or a value; none should say FAIL.
 \set QUIET on
 \pset format unaligned
@@ -24,18 +24,19 @@ insert into question_keys values
 insert into tests (id, category_id, title, price_inr, status) values
  ('40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','Free test',0,'published'),
  ('40000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001','Paid test',10,'published');
-insert into test_questions select t.id, q.id, row_number() over (partition by t.id order by q.id) from tests t, questions q;
+insert into test_questions select t.id, q.id, row_number() over (partition by t.id order by q.id) from tests t, questions q where q.text in ('Q1','Q2') and t.title in ('Free test','Paid test');
 
 -- Student 1 (trial active)
 set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
-select 'profile default trial days ~30: ' || (extract(day from trial_ends_at - now())::int between 29 and 30) from profiles;
+select 'new profile gets a 7-day trial: ' || (trial_ends_at = created_at + interval '7 days') from profiles;
 select 'sees only own profile: ' || (count(*) = 1) from profiles;
-select 'questions hidden before starting: ' || (count(*) = 0) from questions;
+select 'questions hidden before starting: ' || (count(*) = 0) from questions where text in ('Q1','Q2');
 select 'keys hidden: ' || (count(*) = 0) from question_keys;
 select 'can attempt paid in trial: ' || can_attempt('40000000-0000-0000-0000-000000000002');
-select 'start: ' || status || ', minutes=' || round(extract(epoch from deadline_at - started_at)/60) from start_attempt('40000000-0000-0000-0000-000000000002','te');
+do $$ begin perform start_attempt('40000000-0000-0000-0000-000000000002','te'); raise notice 'FAIL Telugu start'; exception when others then raise notice 'Telugu refused, test has no Telugu: %', sqlerrm = 'language_unavailable'; end $$;
+select 'start: ' || status || ', minutes=' || round(extract(epoch from deadline_at - started_at)/60) from start_attempt('40000000-0000-0000-0000-000000000002','en');
 select 'resume returns same attempt: ' || (count(distinct id) = 1) from (select id from start_attempt('40000000-0000-0000-0000-000000000002') union all select id from attempts) x;
-select 'questions readable now: ' || (count(*) = 2) from questions;
+select 'questions readable now: ' || (count(*) = 2) from questions where text in ('Q1','Q2');
 select 'keys still hidden: ' || (count(*) = 0) from question_keys;
 select save_answer(id,'20000000-0000-0000-0000-000000000001','{30000000-0000-0000-0000-000000000012}') from attempts;
 select save_answer(id,'20000000-0000-0000-0000-000000000002','{30000000-0000-0000-0000-000000000022}', true, 1) from attempts;
@@ -47,7 +48,7 @@ select 'own answers readable: ' || (count(*) = 2) from (select attempt_id, selec
 do $$ begin insert into attempts (user_id, test_id, deadline_at) values (auth.uid(), '40000000-0000-0000-0000-000000000001', now()); raise notice 'FAIL direct insert'; exception when others then raise notice 'direct attempt insert blocked: true'; end $$;
 do $$ begin update attempts set score = 99; if not found then raise notice 'direct score update blocked: true'; else raise notice 'FAIL score update'; end if; end $$;
 update profiles set role = 'admin', trial_ends_at = now() + interval '10 years', city = 'Guntur';
-select 'cannot self-promote, can edit city: ' || (role = 'student' and city = 'Guntur' and trial_ends_at < now() + interval '31 days') from profiles;
+select 'cannot self-promote, can edit city: ' || (role = 'student' and city = 'Guntur' and trial_ends_at < now() + interval '8 days') from profiles;
 insert into bookmarks (user_id, question_id) values (auth.uid(), '20000000-0000-0000-0000-000000000001');
 insert into question_reports (user_id, question_id, reason) values (auth.uid(), '20000000-0000-0000-0000-000000000002', 'typo');
 select 'wrong questions: ' || count(*) from my_wrong_questions();
@@ -74,6 +75,6 @@ do $$ begin perform start_attempt('40000000-0000-0000-0000-000000000001'); raise
 
 -- Admin
 set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
-update questions set draft_subcategory_id = '11000000-0000-0000-0000-000000000001', draft_level = 'hard';
+update questions set draft_subcategory_id = '11000000-0000-0000-0000-000000000001', draft_level = 'hard' where category_id = '10000000-0000-0000-0000-000000000001';
 select 'admin publish count: ' || publish_question_tags() || ', log rows: ' || (select count(*) from publish_log);
 select 'admin sees keys: ' || count(*) || ', reports: ' || (select count(*) from question_reports) from question_keys;

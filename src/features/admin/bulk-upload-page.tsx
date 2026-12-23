@@ -35,7 +35,7 @@ import { fileSize } from './shared';
 type Step = 'setup' | 'uploading' | 'extracting' | 'review' | 'done';
 type Picked = { name: string; size: number; text?: string };
 
-const QUIZ_NAMES: Record<QuizPool, string> = { today: 'Today’s quiz', quiz: 'the Quiz', kids: 'the Kids quiz' };
+const QUIZ_NAMES: Record<QuizPool, string> = { today: 'Today’s quiz', quiz: 'the Regular Quiz', kids: 'the Kids quiz' };
 const paperFormats = '.xlsx,.csv,.pdf,.docx,.json,.txt';
 const readable = (name: string) => /\.(csv|json|txt)$/i.test(name);
 
@@ -125,8 +125,8 @@ export function AdminBulkUploadPage() {
   const [result, setResult] = useState<{ tests: Test[]; count: number; skipped: number } | null>(null);
   // Premium mocks are filed under Mixed Bag and listed in their own Premium section.
   // Today's quiz has no categories, topics or levels for students: its questions are filed as Mixed Bag, General.
-  const categoryId = premium || mode === 'today' ? lookup.mixedCategoryId() : mode === 'kids' ? KIDS_CATEGORY_ID : target.categoryId;
-  const noTags = premium || mode === 'today';
+  const categoryId = premium ? lookup.mixedCategoryId() : mode === 'kids' ? KIDS_CATEGORY_ID : target.categoryId;
+  const noTags = premium;
   const category = cats.find((c) => c.id === categoryId);
   const stages = ['Reading the question paper', 'Finding questions and options', 'Checking for problems'];
 
@@ -227,8 +227,10 @@ export function AdminBulkUploadPage() {
       name: names[g.index] || defaultName(g.index),
       questions: g.rows.filter(({ r }) => !r.errors.length).map(({ r }) => ({ ...toQuestion(r, categoryId), ...(quizPool ? { quizPools: [quizPool], published: { subject: r.subject || GENERAL, difficulty: r.difficulty || 'general' } } : {}) })),
     })).filter((g) => g.questions.length);
-    const res = await testService.importPaper({ categoryId, premium, bankOnly: bankOnly || !!quizPool, groups: payload, quizPool: quizPool ?? undefined, publish: publishNow });
-    setImporting(false);
+    let res: Awaited<ReturnType<typeof testService.importPaper>>;
+    try { res = await testService.importPaper({ categoryId, premium, bankOnly: bankOnly || !!quizPool, groups: payload, quizPool: quizPool ?? undefined, publish: publishNow }); }
+    catch (e) { toast({ tone: 'error', title: 'Nothing was imported', description: (e as Error).message }); return; }
+    finally { setImporting(false); }
     setResult({ tests: res.tests, count: res.questionCount, skipped: invalid.length });
     setStep('done');
   };
@@ -270,8 +272,8 @@ export function AdminBulkUploadPage() {
               {([
                 ['category', 'Category tests', 'Practice tests in a category', 'Tests', <LuLayers key="i" className="h-5 w-5" />],
                 ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'One large paid paper', 'Tests', <LuCrown key="i" className="h-5 w-5" />],
-                ['today', 'Today’s quiz', 'Daily pool, picked at random', 'Quiz', <LuCalendarDays key="i" className="h-5 w-5" />],
-                ['quiz', 'Quiz', 'Question, then the answer', 'Quiz', <LuCircleDot key="i" className="h-5 w-5" />],
+                ['today', 'Today’s quiz', 'New ones show first today', 'Quiz', <LuCalendarDays key="i" className="h-5 w-5" />],
+                ['quiz', 'Regular Quiz', 'Question, then the answer', 'Quiz', <LuCircleDot key="i" className="h-5 w-5" />],
                 ['kids', 'Kids quiz', 'Easy questions for children', 'Quiz', <LuSmile key="i" className="h-5 w-5" />],
               ] as const).map(([val, label, text, group, icon]) => {
                 const on = mode === val;
@@ -289,7 +291,6 @@ export function AdminBulkUploadPage() {
                 );
               })}
             </div>
-            {mode === 'today' && <p className="mt-4 text-[13px] text-ink-3">Today’s quiz has no categories, topics or levels: just upload the questions.</p>}
             {!noTags && <div className="mt-5 space-y-4 border-t border-line/70 pt-5">
               {!noTags && <div className="grid gap-4 md:grid-cols-3">
                 {mode !== 'kids' && <Field label="Category" hint={teluguOnlyPaper ? 'Telugu-only questions can go into any category.' : undefined}>{(p) => (
@@ -572,7 +573,7 @@ export function AdminBulkUploadPage() {
                 {quizPool ? (
                   <p className="rounded-xl border border-pen/30 bg-pen-50/60 p-3 text-[13px] text-ink-2">
                     <span className="block font-bold text-ink">Adds to {QUIZ_NAMES[quizPool]}</span>
-                    {quizPool === 'today' ? 'Each day picks four of these at random. A signed-in student never gets a question they’ve already answered.' : 'They appear in the quiz straight away, with the answer shown after 10 seconds.'} They also go into the question bank.
+                    {quizPool === 'today' ? 'They show first today, then join the daily mix. A signed-in student never gets a question they’ve already answered.' : 'They appear in the quiz straight away, with the answer shown after 10 seconds.'} They also go into the question bank.
                   </p>
                 ) : <div className="space-y-2" role="radiogroup" aria-label="Import as">
                   {[[false, `Create ${groups.length} ${publishNow ? '' : 'draft '}test${groups.length > 1 ? 's' : ''}`, 'Questions also go into the question bank.'], [true, 'Question bank only', 'Add questions without creating tests.']].map(([val, label, text]) => (

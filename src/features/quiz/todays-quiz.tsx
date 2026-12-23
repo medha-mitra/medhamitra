@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LuArrowLeft, LuArrowRight, LuCheck, LuX, LuRotateCcw, LuKeyboard } from 'react-icons/lu';
+import { LuArrowLeft, LuArrowRight, LuCheck, LuX, LuRotateCcw, LuKeyboard, LuCrown } from 'react-icons/lu';
 import { Link } from '@/app/router';
-import { useSession } from '@/hooks';
+import { useDataVersion, useSession } from '@/hooks';
 import { lookup, quizService, type QuizOutcome } from '@/services';
 import { cn, formatDate, OPTION_LETTERS } from '@/lib/utils';
 import { Bubble, Button, ButtonLink } from '@/components/ui';
@@ -11,7 +11,10 @@ import { live } from '@/services/live/sync';
 import { usePrefs } from '@/lib/prefs';
 import type { Lang } from '@/types';
 import type { QuizItem } from '@/services/mock-quiz-service';
-import { QuizLangToggle } from './lang-toggle';
+import { LANGS, langNameEn } from '@/lib/lang';
+import { splitAnswer } from '@/services/mock-quiz-service';
+import { LanguageButtons, pickLanguage } from '@/components/language-buttons';
+import { ScrollRow } from '@/components/scroll-row';
 
 /** Counts from 0 up to `to` once, for the score reveal. */
 function useCountUp(to: number, ms = 700) {
@@ -58,67 +61,98 @@ function ScoreReveal({ score, total }: { score: number; total: number }) {
 
 const verdicts = ['Tomorrow is a new quiz.', 'A start. See the right answers below.', 'Not bad at all.', 'Good going.', 'Very good.', 'Perfect score!'];
 
+/** What comes with the question besides its text: passage, assertion and reason, or the lists to match. */
+function Extras({ item }: { item: QuizItem }) {
+  const q = item.question;
+  if (!q) return null;
+  const te = q.text !== '' && /[\u0C00-\u0C7F]/.test(q.text);
+  return <>
+    {q.passage && <p className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-line bg-paper p-3.5 text-[14.5px] leading-relaxed text-ink-2">{q.passage}</p>}
+    {q.assertion && <div className="mt-3 space-y-1.5 rounded-xl border border-line bg-paper p-3.5 text-[14.5px] text-ink-2"><p><b className="text-ink">{te ? 'నిశ్చితం (A)' : 'Assertion (A)'}:</b> {q.assertion}</p><p><b className="text-ink">{te ? 'కారణం (R)' : 'Reason (R)'}:</b> {q.reason}</p></div>}
+    {!!q.matchPairs?.length && <ul className="mt-3 divide-y divide-line rounded-xl border border-line text-[14.5px]">{q.matchPairs.map((p, i) => <li key={i} className="grid grid-cols-2 gap-3 px-3.5 py-2"><span className="text-ink">{p.left}</span><span className="text-ink-2">{p.right}</span></li>)}</ul>}
+  </>;
+}
+
 /**
- * Five questions a day, open to everyone. One question at a time; results and
+ * The day's questions, open to everyone. One question at a time; results and
  * the right answers appear in the same card after submitting. No sign-in needed.
  */
 export function TodaysQuiz({ className }: { className?: string }) {
   const { user } = useSession();
   const start = useStartTest();
-  // Re-pick once the quiz questions have loaded (live site) or the person signs in or out.
-  const poolSize = lookup.questions().filter((q) => q.quizPools?.includes('today')).length;
-  const quiz = useMemo(() => quizService.getTodaysQuiz(), [poolSize, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const saved = useMemo(() => quizService.saved(quiz.date), [quiz.date]);
-  const [answers, setAnswers] = useState<Record<string, string>>(saved ?? {});
-  useEffect(() => { if (saved) { setAnswers(saved); setResults(quizService.grade(quiz.items, saved)); } }, [quiz]); // eslint-disable-line react-hooks/exhaustive-deps
+  useDataVersion();
+  const { uiLang } = usePrefs();
+  const [wanted, setLang] = useState<Lang>(uiLang === 'te' ? 'te' : 'en');
+  const [categoryId, setCategoryId] = useState('all');
+  // A language with nothing today is switched off, so the quiz opens in one that has questions.
+  const allLangs = quizService.languageCounts();
+  const lang = pickLanguage(wanted, allLangs);
+  const counts = quizService.categoryCounts(lang);
+  const cats = lookup.allCategories().filter((c) => counts.get(c.id) || c.id === categoryId);
+  const filter = { lang, categoryId };
+  // Pick again when the pool really changes (it has loaded, was added to), the filter changes or someone signs in or out.
+  const poolKey = lookup.questions().filter((q) => q.quizPools?.includes('today')).map((q) => q.id).sort().join();
+  const [round, setRound] = useState<{ items: QuizItem[]; answers: Record<string, string> | null }>(() => quizService.getTodaysQuiz(filter));
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [index, setIndex] = useState(0);
   const [dir, setDir] = useState<1 | -1>(1);
-  const [results, setResults] = useState<QuizOutcome[] | null>(saved ? quizService.grade(quiz.items, saved) : null);
+  const [results, setResults] = useState<QuizOutcome[] | null>(null);
+  const open = (r: typeof round) => { setRound(r); setIndex(0); setAnswers(r.answers ?? {}); setResults(r.answers ? quizService.grade(r.items, r.answers) : null); };
+  const seen = useRef('');
+  useEffect(() => {
+    const key = `${lang}|${categoryId}|${user?.id}`;
+    // Don't pull questions away from someone in the middle of answering.
+    if (seen.current === key && Object.keys(answers).length) return;
+    seen.current = key;
+    open(quizService.getTodaysQuiz(filter));
+  }, [poolKey, lang, categoryId, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const typedRef = useRef<HTMLInputElement>(null);
-  const item = quiz.items[index];
-  const total = quiz.items.length;
-  const answered = quiz.items.filter((q) => (answers[q.id] ?? '').trim()).length;
+  const items = round.items;
+  const item = items[Math.min(index, items.length - 1)];
+  const total = items.length;
+  const answered = items.filter((q) => (answers[q.id] ?? '').trim()).length;
   const cat = lookup.category(item?.categoryId ?? '');
-  // English / Telugu switch (top right). Questions without a Telugu version stay in English.
-  const { uiLang } = usePrefs();
-  const [viewLang, setViewLang] = useState<Lang>(uiLang === 'te' ? 'te' : 'en');
-  const teOf = (it: QuizItem) => {
-    if (viewLang !== 'te') return undefined;
-    const te = lookup.questions().find((x) => x.id === it.id)?.te;
-    return te?.text?.trim() ? te : undefined;
-  };
-  const textOf = (it: QuizItem) => teOf(it)?.text ?? it.text;
-  const optionText = (it: QuizItem, i: number, en: string) => teOf(it)?.options[i]?.trim() || en;
-  const answerText = (it: QuizItem, en: string) => {
-    if (it.kind === 'text') return teOf(it)?.options[0]?.trim() || en;
-    const k = it.options.findIndex((o) => o.text === en);
-    return k >= 0 ? optionText(it, k, en) : en;
-  };
+  const locked = live.lockedPremium('today');
 
   // After picking an option, glide on to the next question.
   const advance = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(advance.current), []);
   const go = (i: number) => { window.clearTimeout(advance.current); setDir(i > index ? 1 : -1); setIndex(i); };
   const pick = (optionId: string) => {
+    if (item.kind === 'choice' && item.multi) {
+      setAnswers((a) => { const cur = splitAnswer(a[item.id]); return { ...a, [item.id]: (cur.includes(optionId) ? cur.filter((x) => x !== optionId) : [...cur, optionId]).join('|') }; });
+      return;
+    }
     setAnswers((a) => ({ ...a, [item.id]: optionId }));
     window.clearTimeout(advance.current);
     if (index < total - 1) advance.current = window.setTimeout(() => { setDir(1); setIndex((i) => Math.min(total - 1, i + 1)); }, 520);
   };
   const submit = () => {
     window.clearTimeout(advance.current);
-    quizService.save(quiz.date, answers, quiz.items);
-    setResults(quizService.grade(quiz.items, answers));
+    quizService.save(filter, answers, items);
+    open(quizService.getTodaysQuiz(filter));
   };
-  const retake = () => { quizService.clear(); setAnswers({}); setResults(null); setIndex(0); };
+  const retake = () => open({ items: round.items, answers: null });
 
   const header = (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 className="font-display text-[25px] font-semibold tracking-[-0.015em] text-ink">Today’s quiz</h2>
-        <p className="text-[13.5px] text-ink-2">{formatDate(new Date().toISOString(), { day: 'numeric', month: 'long' })}, {total} questions</p>
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-[25px] font-semibold tracking-[-0.015em] text-ink">Today’s quiz</h2>
+          <p className="text-[13.5px] text-ink-2">{formatDate(new Date().toISOString(), { day: 'numeric', month: 'long' })}, {total} question{total === 1 ? '' : 's'}</p>
+        </div>
+        <LanguageButtons value={lang} onChange={setLang} counts={allLangs} label="Quiz language" />
       </div>
-      <QuizLangToggle value={viewLang} onChange={setViewLang} />
-    </div>
+      {(cats.length > 1 || categoryId !== 'all') && (
+        <ScrollRow label="Quiz categories" className="mt-3">
+          {[{ id: 'all', name: 'All categories' }, ...cats].map((c) => (
+            <button key={c.id} type="button" aria-pressed={categoryId === c.id} onClick={() => setCategoryId(c.id)}
+              className={cn('whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors', categoryId === c.id ? 'bg-pen text-white' : 'bg-pen-50 text-pen-700 hover:bg-pen-100')}>{c.name}</button>
+          ))}
+        </ScrollRow>
+      )}
+      {locked > 0 && <p className="mt-3 flex items-center gap-1.5 rounded-lg bg-marker-50 px-3 py-2 text-[13px] text-ink-2"><LuCrown className="h-4 w-4 shrink-0 text-marker-ink" />{locked} more premium question{locked === 1 ? '' : 's'} open{locked === 1 ? 's' : ''} with a free trial or any paid test.</p>}
+    </>
   );
 
   if (!lookup.ready()) {
@@ -132,6 +166,19 @@ export function TodaysQuiz({ className }: { className?: string }) {
     );
   }
 
+  if (!item) {
+    return (
+      <div className={cn('light-scope card-white quiz-card rounded-2xl border p-5 sm:p-6', className)}>
+        {header}
+        <p role="status" className="mt-6 rounded-xl bg-paper px-4 py-6 text-center text-[14.5px] text-ink-2">
+          {live.quizPoolState('today').error ? 'Today’s questions couldn’t load. Please refresh the page.'
+            : `${LANGS.some((l) => quizService.done({ lang: l, categoryId: 'all' })) || user ? 'You have answered every' : 'There are no'} ${langNameEn[lang]} question${LANGS.some((l) => quizService.done({ lang: l, categoryId: 'all' })) || user ? '' : 's'} here${user ? '' : ' yet'}. Choose another category or come back tomorrow.`}
+        </p>
+      </div>
+    );
+  }
+
+  const more = results ? quizService.added(filter) : [];
   if (results) {
     const score = results.filter((r) => r.correct).length;
     return (
@@ -152,21 +199,22 @@ export function TodaysQuiz({ className }: { className?: string }) {
                   {r.correct ? <LuCheck className="h-3 w-3" strokeWidth={3} /> : <LuX className="h-3 w-3" strokeWidth={3} />}
                 </span>
                 <div className="min-w-0 text-[14px]">
-                  <p className="font-semibold text-ink">{i + 1}. {textOf(r.item)}</p>
+                  <p className="font-semibold text-ink">{i + 1}. {r.item.text}</p>
                   {r.item.image && <img src={r.item.image} alt={r.item.imageAlt ?? 'Question picture'} className="mt-2 max-h-28 rounded-lg border border-line object-contain" />}
                   <p className="mt-1 text-ink-2">
-                    {r.correct ? <>Your answer: <b>{answerText(r.item, r.correctText)}</b></> : <>
-                      {r.answer ? <>You said <b className="text-wrong">{r.item.kind === 'choice' ? answerText(r.item, r.item.options.find((o) => o.id === r.answer)?.text ?? '') : r.answer}</b>. </> : 'Not answered. '}
-                      Correct answer: <b className="text-ok">{answerText(r.item, r.correctText)}</b>
+                    {r.correct ? <>Your answer: <b>{r.correctText}</b></> : <>
+                      {r.answer ? <>You said <b className="text-wrong">{r.answerText}</b>. </> : 'Not answered. '}
+                      Correct answer: <b className="text-ok">{r.correctText}</b>
                     </>}
                   </p>
-                  {lookup.settings().showExplanations && <p className="mt-1 text-[13px] leading-relaxed text-ink-3">{r.item.explanation}</p>}
+                  {lookup.settings().showExplanations && r.item.explanation && <p className="mt-1 text-[13px] leading-relaxed text-ink-3">{r.item.explanation}</p>}
                 </div>
               </div>
             </li>
           ))}
         </ol>
         <div className="mt-5 flex flex-wrap gap-2">
+          {more.length > 0 && <Button variant="brand" onClick={() => open({ items: more, answers: null })}>Answer {more.length} new question{more.length === 1 ? '' : 's'}</Button>}
           <Button onClick={() => { const d = lookup.dailyTest(); if (d) start(d.id); }}>Try a full timed test</Button>
           <Button variant="secondary" icon={<LuRotateCcw className="h-4 w-4" />} onClick={retake}>Retake today’s quiz</Button>
           {!user && <ButtonLink to="/register" variant="ghost">Sign up to save your scores</ButtonLink>}
@@ -178,13 +226,13 @@ export function TodaysQuiz({ className }: { className?: string }) {
   return (
     <div className={cn('light-scope card-white quiz-card rounded-2xl border p-5 sm:p-7', className)}>
       {header}
-      {live.quizPoolState('today').error && !quiz.items.some((x) => x.kind === 'choice') && (
+      {live.quizPoolState('today').error && !items.some((x) => x.kind === 'choice') && (
         <p role="alert" className="mt-4 rounded-lg border border-wrong/30 bg-wrong-50 px-3 py-2 text-[13px] text-ink-2">
           Today’s questions couldn’t load, so only the typed question is shown. The database replied: <span className="font-mono text-wrong">{live.quizPoolState('today').error}</span>
         </p>
       )}
       <div className="mt-5 flex items-center gap-1.5" aria-label={`Question ${index + 1} of ${total}`}>
-        {quiz.items.map((q, i) => (
+        {items.map((q, i) => (
           <button key={q.id} onClick={() => go(i)} aria-label={`Go to question ${i + 1}`}
             className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-[#ECE8FB]">
             <span className={cn('absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-500 ease-[cubic-bezier(0.2,0.8,0.2,1)]',
@@ -197,23 +245,25 @@ export function TodaysQuiz({ className }: { className?: string }) {
           <span className="text-ink-2">Question {index + 1}</span>
           {cat && <span className="rounded-full border border-[#DCD4FF] bg-[#EDE9FF] px-2.5 py-0.5 text-[12.5px] text-pen">{cat.name}</span>}
         </p>
-        <p className="mt-2 text-[19px] font-semibold leading-snug text-ink">{textOf(item)}</p>
+        <p className="mt-2 text-[19px] font-semibold leading-snug text-ink">{item.text}</p>
+        <Extras item={item} />
         {item.image && (
           <figure className="mt-3 overflow-hidden rounded-xl border border-line bg-paper">
             <img src={item.image} alt={item.imageAlt ?? 'Question picture'} className="mx-auto max-h-56 w-full object-contain" />
           </figure>
         )}
         {item.kind === 'choice' ? (
-          <ul className="mt-4 space-y-2" role="radiogroup" aria-label="Options">
+          <ul className="mt-4 space-y-2" role={item.multi ? 'group' : 'radiogroup'} aria-label="Options">
+            {item.multi && <li className="text-[13.5px] font-medium text-pen-700">{lang === 'te' ? 'సరైనవన్నీ ఎంచుకోండి.' : 'Select all that apply.'}</li>}
             {item.options.map((o, i) => {
-              const on = answers[item.id] === o.id;
+              const on = splitAnswer(answers[item.id]).includes(o.id);
               return (
                 <li key={o.id} className="animate-rise" style={{ animationDelay: `${60 + i * 55}ms` }}>
-                  <button role="radio" aria-checked={on} onClick={() => pick(o.id)} onPointerDown={(e) => ripple(e, 'var(--color-pen)')}
+                  <button role={item.multi ? 'checkbox' : 'radio'} aria-checked={on} onClick={() => pick(o.id)} onPointerDown={(e) => ripple(e, 'var(--color-pen)')}
                     className={cn('relative flex w-full items-center gap-3.5 overflow-hidden rounded-xl border px-4 py-3 text-left text-[15.5px] font-medium transition-[border-color,background-color,box-shadow,transform] duration-200 hover:-translate-y-px active:scale-[0.98]',
                       on ? 'animate-select border-pen bg-[#EDE9FF] shadow-[0_0_0_3px_rgb(81_53_217/0.14)]' : 'border-[#E4DEFF] bg-white hover:border-pen/60 hover:bg-[#F8F7FF] hover:shadow-[0_8px_18px_-12px_rgb(81_53_217/0.45)]')}>
                     <Bubble letter={OPTION_LETTERS[i]} state={on ? 'filled' : 'empty'} size={30} className={on ? 'animate-fill' : '!border-[#D9D2FF] !text-pen'} />
-                    <span className="flex-1 text-ink">{optionText(item, i, o.text)}</span>
+                    <span className="flex-1 text-ink">{o.text}</span>
                     {on && <svg viewBox="0 0 16 16" className="h-4 w-4 text-pen" aria-hidden><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="24" className="animate-draw" /></svg>}
                   </button>
                 </li>

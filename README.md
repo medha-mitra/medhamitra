@@ -24,7 +24,7 @@ Google, Razorpay and the noreply@zetacraft.com sender, step by step.
 |---|---|
 | `src/` | the website |
 | `scripts/build.mjs` | the build Vercel runs (`npm run build` → `dist/`) |
-| `supabase/migrations/` | database tables, security rules and functions, run in order 0001–0011 |
+| `supabase/migrations/` | database tables, security rules and functions, run in order 0001–0019 (0019 is needed by this version) |
 | `supabase/functions/` | Razorpay Edge Functions: `razorpay-order`, `razorpay-verify`, `razorpay-webhook` |
 | `supabase/email-templates/` | sign-up, Google sign-in and password-reset code emails |
 | `site.env` | the three public settings (Supabase URL, publishable key, site address) |
@@ -44,3 +44,7 @@ npx serve dist     # open the address it prints
 - Row Level Security is on for every table; students read only their own data.
 - Test answer keys reach a student only after they submit; the server marks every test.
 - A purchase is recorded only by the payment functions, after checking Razorpay's signature and the amount.
+
+## Admin guide
+
+`docs/Medha-Mitra-Admin-Guide.pdf` explains every admin screen and button, with screenshots.

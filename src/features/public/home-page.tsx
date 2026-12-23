@@ -162,7 +162,7 @@ function PopularTests() {
       <PageContainer>
         <Heading title="Most attempted" text="The tests students come back to most." link={{ to: '/explore', label: 'See all tests' }} />
         {loading || !data ? <CardGridSkeleton count={3} className="mt-8" /> : (
-          <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {data.slice(0, 3).map((t) => <TestCard key={t.id} test={t} category={cats.find((c) => c.id === t.categoryId)} />)}
           </div>
         )}
@@ -382,7 +382,7 @@ function KidsQuizSection() {
 }
 
 /* ---------- Trial and pricing ---------- */
-/** 30 squares, one per trial day. Signed-in students see the days they've used. */
+/** One square per trial day. Signed-in students see the days they've used. */
 function TrialBand() {
   const { user } = useSession();
   const days = lookup.settings().trialDays;

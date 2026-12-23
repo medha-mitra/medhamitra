@@ -8,7 +8,8 @@ import { Badge, Button, CardGridSkeleton, Checkbox, EmptyState, ErrorState, Inpu
 import { CategoryGlyph } from '@/components/brand';
 import { TestCard } from '@/components/test-card';
 import { PageContainer } from '@/components/layout/site-layout';
-import { TEST_LANGUAGES, TestLanguageTiles } from '@/components/test-language-tiles';
+import { ScrollRow } from '@/components/scroll-row';
+import { languageCounts, TEST_LANGUAGES, TestLanguageTiles } from '@/components/test-language-tiles';
 
 const difficulties: { value: Level | 'all'; label: string }[] = [
   { value: 'all', label: 'Any level' }, { value: 'general', label: 'General' }, { value: 'easy', label: 'Easy' }, { value: 'medium', label: 'Medium' }, { value: 'hard', label: 'Hard' },
@@ -71,6 +72,7 @@ export function ExplorePage({ categoryId }: { categoryId?: string }) {
   const effective = { ...f, query };
   const { data, loading, error, reload } = useQuery(() => testService.listTests(effective), [effective]);
   const featured = useQuery(() => testService.listTests({ sort: 'rating' }), []);
+  const anyLang = useQuery(() => testService.listTests({ ...effective, language: 'all' }), [effective]);
   const owned = lookup.ownedTestIds(user?.id);
   const cats = lookup.categories();
   const category = categoryId ? lookup.category(categoryId) : undefined;
@@ -123,9 +125,9 @@ export function ExplorePage({ categoryId }: { categoryId?: string }) {
             </div>
           </div>
         </div>
-        <TestLanguageTiles className="mt-5" value={f.language ?? 'all'} onChange={(language) => set({ language })} />
+        <TestLanguageTiles className="mt-5" value={f.language ?? 'all'} counts={languageCounts(anyLang.data)} onChange={(language) => set({ language })} />
         {!categoryId && (
-          <div className="no-scrollbar -mx-4 mt-3 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
+          <ScrollRow label="Categories" className="mt-2">
             {cats.map((c) => {
               const on = f.categories.includes(c.id);
               return (
@@ -133,7 +135,7 @@ export function ExplorePage({ categoryId }: { categoryId?: string }) {
                   className={cn('shrink-0 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors', on ? 'border-pen bg-pen text-white' : 'border-line bg-paper text-ink-2 hover:border-ink/25')}>{c.name}</button>
               );
             })}
-          </div>
+          </ScrollRow>
         )}
       </PageContainer>
     </section>

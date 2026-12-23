@@ -35,9 +35,12 @@ export function ReportButton({ questionId, testId, className }: { questionId: st
   if (!user || user.role !== 'student') return null;
   const send = async () => {
     setBusy(true);
-    await studyService.report({ userId: user.id, questionId, testId, reason, note });
-    setBusy(false); setOpen(false); setNote('');
-    toast({ tone: 'success', title: 'Report sent', description: 'Thanks. Our team will check this question.' });
+    try {
+      await studyService.report({ userId: user.id, questionId, testId, reason, note });
+      setOpen(false); setNote('');
+      toast({ tone: 'success', title: 'Report sent', description: 'Thanks. Our team will check this question.' });
+    } catch (e) { toast({ tone: 'error', title: 'Report not sent', description: (e as Error).message }); }
+    finally { setBusy(false); }
   };
   return (
     <>

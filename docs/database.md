@@ -52,11 +52,13 @@ erDiagram
 | `profiles` | One row per user, linked to Supabase Auth | `trial_ends_at`, `is_privileged`, `login_id`, `role` |
 | `settings` | One row of platform settings | trial days, ₹10 / ₹100 prices, 20 questions, 10-minute tests, show explanations |
 | `categories`, `subcategories` | The ten categories and their subcategories | A null subcategory on a question means General |
-| `questions` | Question text in English, type, draft and published tags | Extras (passage, assertion, pairs, image) in `extras` JSON |
+| `questions` | Question text in English, type, draft and published tags | Extras (passage, assertion, pairs, image) in `extras` JSON. `quiz_pools` holds any of `quiz`, `today`, `kids`; `today_since` is when it joined Today's Quiz; `is_premium` is separate from both |
 | `question_options` | Up to six options per question | |
 | `question_keys` | Correct option ids and explanation | Admin only |
 | `question_translations`, `option_translations` | Telugu text | Keyed by language, so more languages need no schema change |
 | `tests`, `test_questions` | A test and its ordered questions | `kind` standard or premium; `price_inr` 0 means free |
+| `question_versions` | A question exactly as it was at one moment | Kept when a test starts and when an admin edits. Admin only |
+| `test_sittings` | A started test: its language and question versions | Written by `start_paper()`; `record_attempt()` marks against it, so edits never change a running test |
 | `attempts` | One sitting of a test | `status`, `deadline_at`, `last_position` (resume), score fields |
 | `attempt_answers` | The chosen options per question | Saved on every change; `is_correct` filled at marking |
 | `payments`, `purchases` | Razorpay payments and the tests they unlock | Written by the payment webhook only |

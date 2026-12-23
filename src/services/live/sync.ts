@@ -16,10 +16,11 @@ import { db, type DbState } from '../mock-db';
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
 import { dbId, dbOptionId, isUuid } from './ids';
 import type {
-  Attempt, Bookmark, Category, CategoryIcon, Level, PlatformSettings, Purchase, Question, QuestionReport, QuestionType, QuizPool, Test, Transaction, User,
+  Attempt, Bookmark, Category, CategoryIcon, Lang, Level, PlatformSettings, Purchase, Question, QuestionReport, QuestionType, QuizPool, Test, Transaction, User,
 } from '@/types';
 import { GENERAL } from '@/types';
 import { testLanguage } from '@/lib/test-language';
+import { inLanguage } from '@/lib/lang';
 
 type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -33,6 +34,18 @@ function notify(title: string, description?: string) {
 function check<T>(r: { data: T; error: { message: string; code?: string } | null }, what: string): T {
   if (r.error) throw new Error(`${what}: ${r.error.message}`);
   return r.data;
+}
+
+/** The database's words → words an admin can act on. */
+function friendly(e: unknown): Error {
+  const m = (e as Error)?.message ?? String(e);
+  if (/admin_only|row-level security|permission denied/i.test(m)) return new Error('Only an administrator can save this. Log in again with an administrator account.');
+  if (/Could not find the function|PGRST202|is_premium|today_since/i.test(m)) return new Error('The database needs an update first: run supabase/migrations/0019_question_management.sql in the Supabase SQL Editor.');
+  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return new Error('No connection to the database. Check the internet connection and try again.');
+  if (/violates foreign key/i.test(m)) return new Error('This is still used somewhere else (a test, a finished attempt or a question), so it can’t be deleted.');
+  if (/duplicate key/i.test(m)) return new Error('Something with the same name already exists.');
+  // "save questions: Write the question text first." → keep the readable part.
+  return new Error(m.replace(/^(save|delete|update|remove|read) [a-zA-Z ]+: /, ''));
 }
 
 /** Reads every row of a table, 1000 at a time (the API's page size). */
@@ -84,12 +97,16 @@ function toCategories(cats: Row[], subs: Row[]): Category[] {
 }
 const catIdOf = (uuid: string) => (uuid === kidsUuid ? KIDS_CATEGORY_ID : uuid);
 
+/** Questions per language of each test (test_language_counts). */
+const langBy = new Map<string, Record<Lang, number>>();
+
 function toTest(t: Row, questionIds: string[], attemptCount = 0): Test {
   return {
     id: t.id, title: t.title, categoryId: catIdOf(t.category_id), subject: t.subject ?? GENERAL, description: t.description ?? '',
     questionIds, difficulty: t.difficulty ?? 'medium', marksPerQuestion: Number(t.marks_per_question), price: t.price_inr,
     kind: t.kind, status: t.status === 'published' ? 'published' : 'draft', featured: !!t.featured,
     language: t.language === 'te' || t.language === 'bi' || t.language === 'en' ? t.language : undefined,
+    langCounts: langBy.get(t.id),
     attempts: attemptCount, rating: Number(t.rating ?? 0), createdAt: t.created_at, instructions: t.instructions ?? [],
   };
 }
@@ -98,7 +115,7 @@ function toTest(t: Row, questionIds: string[], attemptCount = 0): Test {
 function fromJson(j: Row): Question {
   const x = j.extras ?? {};
   const te = j.te ? {
-    text: j.te.text, options: j.te.options ?? [], passage: j.te.extras?.passage, assertion: j.te.extras?.assertion, reason: j.te.extras?.reason,
+    text: j.te.text, options: j.te.options ?? [], passage: j.te.extras?.passage, assertion: j.te.extras?.assertion, reason: j.te.extras?.reason, matchPairs: j.te.extras?.pairs, explanation: j.explanation_te || undefined,
   } : undefined;
   return {
     id: j.id, type: j.type as QuestionType, categoryId: catIdOf(j.category_id),
@@ -106,7 +123,7 @@ function fromJson(j: Row): Question {
     published: { subject: j.pub_subcategory ?? GENERAL, difficulty: j.pub_level as Level },
     te, text: j.text, passage: x.passage, imageDataUrl: x.image_url, imageAlt: x.image_alt, assertion: x.assertion, reason: x.reason,
     matchPairs: x.pairs, options: j.options ?? [], correct: j.correct ?? [], explanation: j.explanation ?? '',
-    createdAt: j.created_at, quizPools: j.quiz_pools ?? [],
+    createdAt: j.created_at, quizPools: j.quiz_pools ?? [], premium: !!j.is_premium, todaySince: j.today_since ?? undefined,
   };
 }
 
@@ -129,6 +146,9 @@ function toAttempts(rows: Row[], answers: Row[]): Attempt[] {
       answers: Object.fromEntries(mine.filter((x) => x.selected_option_ids?.length).map((x) => [x.question_id, x.selected_option_ids])),
       marked: mine.filter((x) => x.marked_for_review).map((x) => x.question_id),
       timeTakenSec: a.time_taken_sec ?? 0, autoSubmitted: a.status === 'auto_submitted', language: a.language,
+      questionIds: mine.length ? mine.map((x) => x.question_id) : undefined,
+      marks: a.max_score === null || a.max_score === undefined ? undefined
+        : { score: Number(a.score), maxScore: Number(a.max_score), correct: a.correct_count ?? 0, incorrect: a.incorrect_count ?? 0 },
     };
   });
 }
@@ -171,14 +191,18 @@ function apply(fn: (d: DbState) => DbState) {
 
 async function loadPublic() {
   const sb = supabase();
-  const [settings, cats, subs, tests, links, stats] = await Promise.all([
+  const [settings, cats, subs, tests, links, stats, langs] = await Promise.all([
     sb.from('settings').select('*').maybeSingle(),
     all('categories', '*', (q) => q.order('sort_order')),
     all('subcategories'),
     all('tests', '*', (q) => q.order('created_at', { ascending: false })),
     all('test_questions', 'test_id, question_id, position'),
     sb.rpc('site_stats'),
+    sb.rpc('test_language_counts'),
   ]);
+  langBy.clear();
+  // Without migration 0019 the counts are missing: the language saved with the test is used instead.
+  for (const l of (langs.error ? [] : langs.data ?? []) as Row[]) langBy.set(l.test_id, { en: l.en, te: l.te });
   const categories = toCategories(cats, subs);
   const qidsOf = (tid: string) => links.filter((l) => l.test_id === tid).sort((a, b) => a.position - b.position).map((l) => l.question_id);
   apply((d) => ({
@@ -198,8 +222,12 @@ const poolState: Record<QuizPool, QuizPoolState> = {
   today: { loaded: false, error: null }, quiz: { loaded: false, error: null }, kids: { loaded: false, error: null },
 };
 
+/** Premium questions each quiz is holding back from this visitor. */
+let locked: Record<QuizPool, number> = { today: 0, quiz: 0, kids: 0 };
+
 async function loadQuizPools() {
   const sb = supabase();
+  const lockedNow = sb.rpc('quiz_locked');
   const pools = await Promise.all((['today', 'quiz', 'kids'] as QuizPool[]).map(async (p) => {
     try {
       const r = await sb.rpc('quiz_pool', { p_pool: p });
@@ -213,11 +241,13 @@ async function loadQuizPools() {
       return [] as Question[];
     }
   }));
+  const lk = await lockedNow;
+  locked = lk.error ? { today: 0, quiz: 0, kids: 0 } : (lk.data as Record<QuizPool, number>);
   // A question answered in Today's quiz drops out of the 'today' pool for this student.
   const today = new Set(pools[0].map((q) => q.id));
   apply((d) => ({
     ...d,
-    questions: mergeQuestions(d.questions, pools.flat()).map((q) => (q.quizPools?.includes('today') && !today.has(q.id) && pools[0].length
+    questions: mergeQuestions(d.questions, pools.flat()).map((q) => (q.quizPools?.includes('today') && !today.has(q.id) && !poolState.today.error
       ? { ...q, quizPools: q.quizPools.filter((p) => p !== 'today') } : q)),
   }));
 }
@@ -279,7 +309,7 @@ async function loadAdmin() {
       pub_subcategory: q.pub_subcategory_id ? subName.get(q.pub_subcategory_id) : null,
       options: o.map((x) => ({ id: x.id, text: x.text })),
       te: t ? { text: t.text, extras: t.extras, options: o.map((x) => otrBy.get(x.id) ?? '') } : null,
-      correct: keyBy.get(q.id)?.correct_option_ids ?? [], explanation: keyBy.get(q.id)?.explanation ?? '',
+      correct: keyBy.get(q.id)?.correct_option_ids ?? [], explanation: keyBy.get(q.id)?.explanation ?? '', explanation_te: keyBy.get(q.id)?.explanation_te ?? '',
     });
   });
   const allAttempts = toAttempts(attempts, answers);
@@ -299,6 +329,16 @@ async function loadAdmin() {
   if (users.error) notify('Couldn’t load the user list', users.error.message);
 }
 
+/** Read everything again from the database (after a refused save, or on request). */
+async function reload() {
+  const me = db.read().users.find((u) => u.id === db.read().sessionUserId) ?? null;
+  await loadPublic();
+  if (me?.role === 'admin') await loadAdmin();
+  else if (me) await loadStudent(me.id);
+  loadedAt = Date.now();
+}
+
+let loadedAt = 0;
 let loadedFor: string | null | undefined;
 let loading: Promise<void> | null = null;
 
@@ -312,6 +352,7 @@ async function loadFor(user: User | null) {
     if (user?.role === 'admin') await loadAdmin();
     else if (user) await loadStudent(user.id);
     else apply((d) => ({ ...d, attempts: [], bookmarks: [], reports: [], purchases: [], transactions: [], quizAnswers: [] }));
+    loadedAt = Date.now();
     log('loaded for', user ? `${user.name} (${user.role})` : 'visitor');
   } catch (e) {
     console.error('[data] load failed', e);
@@ -373,12 +414,12 @@ function questionRows(state: DbState, q: Question) {
       id, category_id: catDb(q.categoryId), type: q.type, text: q.text, extras,
       draft_subcategory_id: subjectToSubId(state, q.categoryId, q.subject), draft_level: q.difficulty,
       pub_subcategory_id: subjectToSubId(state, q.categoryId, q.published.subject), pub_level: q.published.difficulty,
-      quiz_pools: q.quizPools ?? [], created_at: q.createdAt, updated_at: new Date().toISOString(),
+      quiz_pools: q.quizPools ?? [], is_premium: !!q.premium, created_at: q.createdAt,
     },
     options,
-    key: { question_id: id, correct_option_ids: q.correct.map((c) => dbOptionId(q.id, c)), explanation: q.explanation ?? '' },
+    key: { question_id: id, correct_option_ids: q.correct.map((c) => dbOptionId(q.id, c)), explanation: q.explanation ?? '', explanation_te: q.te?.text ? q.te.explanation ?? '' : '' },
     te: q.te?.text ? {
-      question: { question_id: id, lang: 'te', text: q.te.text, extras: { ...(q.te.passage ? { passage: q.te.passage } : {}), ...(q.te.assertion ? { assertion: q.te.assertion } : {}), ...(q.te.reason ? { reason: q.te.reason } : {}) } },
+      question: { question_id: id, lang: 'te', text: q.te.text, extras: { ...(q.te.passage ? { passage: q.te.passage } : {}), ...(q.te.assertion ? { assertion: q.te.assertion } : {}), ...(q.te.reason ? { reason: q.te.reason } : {}), ...(q.te.matchPairs?.length ? { pairs: q.te.matchPairs } : {}) } },
       options: options.map((o, i) => ({ option_id: o.id, lang: 'te', text: q.te!.options[i] ?? '' })).filter((o) => o.text),
     } : null,
   };
@@ -396,7 +437,6 @@ function testRow(t: Test, language?: string) {
     id: tDb(t.id), category_id: catDb(t.categoryId), kind: t.kind ?? 'standard', title: t.title, description: t.description ?? '',
     marks_per_question: t.marksPerQuestion, price_inr: t.price, status: t.status, featured: t.featured, instructions: t.instructions ?? [],
     subject: t.subject || GENERAL, difficulty: t.difficulty, rating: t.rating ?? 0, created_at: t.createdAt,
-    published_at: t.status === 'published' ? new Date().toISOString() : null,
   };
 }
 
@@ -419,42 +459,34 @@ async function pushAdmin(prev: DbState, next: DbState) {
 
   const qs = diff(prev.questions, next.questions, (q) => q.id);
   if (qs.upserts.length) {
-    const rows = qs.upserts.map((q) => ({ q, r: questionRows(next, q) }));
-    check(await sb.from('questions').upsert(rows.map((x) => x.r.question)), 'save questions');
-    // Options whose list changed are replaced as a set (positions are unique per question,
-    // so reordering in place could clash). Their Telugu text is written again below.
-    const replaced = rows.filter(({ q }) => { const old = prev.questions.find((x) => x.id === q.id); return old && changed(old.options, q.options); });
-    if (replaced.length) check(await sb.from('question_options').delete().in('question_id', replaced.map((x) => x.r.question.id)), 'update options');
-    const allOptions = rows.flatMap((x) => x.r.options);
-    if (allOptions.length) check(await sb.from('question_options').upsert(allOptions), 'save options');
-    check(await sb.from('question_keys').upsert(rows.map((x) => x.r.key)), 'save answers');
-    const withTe = rows.filter((x) => x.r.te);
-    if (withTe.length) {
-      check(await sb.from('question_translations').upsert(withTe.map((x) => x.r.te!.question)), 'save Telugu');
-      const ot = withTe.flatMap((x) => x.r.te!.options);
-      if (ot.length) check(await sb.from('option_translations').upsert(ot), 'save Telugu options');
+    // Each batch is one transaction: question, options, answer key and Telugu together, checked by the server.
+    // A whole paper normally fits in one; only papers with many pictures are split.
+    let batch: Row[] = []; let size = 0;
+    const send = async () => { if (batch.length) check(await sb.rpc('admin_save_questions', { p_rows: batch }), 'save questions'); batch = []; size = 0; };
+    for (const q of qs.upserts) {
+      const row = questionRows(next, q); const n = JSON.stringify(row).length;
+      if (size + n > 3_000_000) await send();
+      batch.push(row); size += n;
     }
-    const dropTe = rows.filter((x) => !x.r.te && prev.questions.find((p) => p.id === x.q.id)?.te?.text);
-    if (dropTe.length) check(await sb.from('question_translations').delete().in('question_id', dropTe.map((x) => x.r.question.id)), 'remove Telugu');
+    await send();
   }
 
   const ts = diff(prev.tests, next.tests, (t) => t.id);
   if (ts.upserts.length) {
     const langOn = await hasTestLanguage();
-    check(await sb.from('tests').upsert(ts.upserts.map((t) => testRow(t, langOn ? testLanguage(t, next.questions, next.categories) : undefined))), 'save tests');
+    check(await sb.from('tests').upsert(ts.upserts.map((t) => testRow(t, langOn ? testLanguage(t, next.questions) : undefined))), 'save tests');
     for (const t of ts.upserts) {
       const old = prev.tests.find((x) => x.id === t.id);
       if (old && old.questionIds.join() === t.questionIds.join()) continue;
-      check(await sb.from('test_questions').delete().eq('test_id', tDb(t.id)), 'update test questions');
-      if (t.questionIds.length) check(await sb.from('test_questions').insert(t.questionIds.map((qid, i) => ({ test_id: tDb(t.id), question_id: qDb(qid), position: i + 1 }))), 'save test questions');
+      check(await sb.rpc('admin_set_test_questions', { p_test: tDb(t.id), p_questions: t.questionIds.map(qDb) }), 'save test questions');
     }
   }
   // A test's language follows its questions: save it again when a question's language changes.
   if ((qs.upserts.length || ts.upserts.length) && await hasTestLanguage()) {
     for (const t of next.tests) {
-      const lang = testLanguage(t, next.questions, next.categories);
+      const lang = testLanguage(t, next.questions);
       const before = prev.tests.find((x) => x.id === t.id);
-      if (before && lang !== testLanguage(before, prev.questions, prev.categories)) {
+      if (before && lang !== testLanguage(before, prev.questions)) {
         check(await sb.from('tests').update({ language: lang }).eq('id', tDb(t.id)), 'save test language');
       }
     }
@@ -516,6 +548,8 @@ async function pushOwn(prev: DbState, next: DbState) {
 }
 
 let queue: Promise<void> = Promise.resolve();
+/** Set while live.save() writes: it reports the outcome itself, so no toast here. */
+let waiting: ((p: Promise<void>) => void) | null = null;
 
 function onWrite(prev: DbState, next: DbState) {
   if (applying) return;
@@ -527,15 +561,13 @@ function onWrite(prev: DbState, next: DbState) {
   }
   const me = next.users.find((u) => u.id === next.sessionUserId);
   if (!me) return;
-  queue = queue.then(async () => {
-    try {
-      if (me.role === 'admin') await pushAdmin(prev, next);
-      await pushOwn(prev, next);
-    } catch (e) {
-      console.error('[data] save failed', e);
-      notify('Not saved to the database', (e as Error).message);
-    }
+  const run = queue.then(async () => {
+    if (me.role === 'admin') await pushAdmin(prev, next);
+    await pushOwn(prev, next);
   });
+  if (waiting) waiting(run);
+  queue = run.catch((e) => { console.error('[data] save failed', e); });
+  if (!waiting) run.catch((e) => notify('Not saved to the database', friendly(e).message));
 }
 
 // ------------------------------------------------------------------ calls the services make
@@ -551,8 +583,85 @@ export const live = {
   quizPoolState: (pool: QuizPool): QuizPoolState => poolState[pool],
   /** Re-render screens after data that isn't in the store changed (e.g. a leaderboard arrived). */
   refresh: () => apply((d) => ({ ...d })),
-  /** Wait until every pending save has reached the database. */
+  /** Wait until every pending save has been tried. */
   flushed: () => queue,
+  /** Premium questions a quiz is holding back from this visitor (0 with access). */
+  lockedPremium: (pool: QuizPool) => locked[pool] ?? 0,
+  /** Bring the screen in step with something the database has already done (nothing is sent). */
+  local: (fn: (d: DbState) => DbState) => apply(fn),
+  /** Read everything again from the database. */
+  async refetch() { await queue; await reload(); },
+  /** For screens that must show what others just did (reports, counts): reads again if the data is older than 5 seconds. */
+  async refetchIfOld() { if (loadedAt && Date.now() - loadedAt > 5_000) await live.refetch().catch(() => { /* offline: keep what is on screen */ }); },
+
+  /**
+   * Change the store and wait for the database. If the database refuses, the screen goes back to what
+   * the database holds and the caller gets the reason, so "saved" is only ever shown for a real save.
+   */
+  async save(updater: (d: DbState) => DbState): Promise<void> {
+    let run: Promise<void> = Promise.resolve();
+    waiting = (p) => { run = p; };
+    try { db.write(updater); } finally { waiting = null; }
+    try { await run; }
+    catch (e) {
+      await queue;
+      await reload().catch(() => { /* offline: the message below says so */ });
+      throw friendly(e);
+    }
+  },
+
+  /** Publish or unpublish a test. Nothing changes on screen until the database has confirmed. */
+  async setTestStatus(testId: string, status: Test['status']): Promise<void> {
+    await queue;
+    const r = await supabase().rpc('admin_set_test_status', { p_test: tDb(testId), p_status: status });
+    if (r.error) throw friendly(r.error);
+    apply((d) => ({ ...d, tests: d.tests.map((t) => (t.id === testId ? { ...t, status: r.data as Test['status'] } : t)) }));
+  },
+
+  /** Changes made to questions, newest first (admins only). */
+  async questionHistory(ids: string[]): Promise<{ questionId: string; at: string; by: string | null; changed: string[] }[]> {
+    if (!ids.length) return [];
+    const r = await supabase().from('audit_log').select('entity_id, created_at, actor_id, detail').eq('action', 'question.update').in('entity_id', ids.map(qDb)).order('created_at', { ascending: false }).limit(500);
+    if (r.error) return [];
+    return (r.data as Row[]).map((x) => ({ questionId: x.entity_id, at: x.created_at, by: x.actor_id, changed: x.detail?.changed ?? [] }));
+  },
+
+  /**
+   * Start a test: the server fixes the questions (and their answers) for this sitting and returns them
+   * without answers. Edits made by an admin from now on only affect the next start.
+   */
+  async startPaper(testId: string, lang: Lang): Promise<{ sittingId?: string; startMs: number; questions: Question[] }> {
+    const r = await supabase().rpc('start_paper', { p_test: tDb(testId), p_lang: lang });
+    if (r.error) {
+      if (r.error.message.includes('language_unavailable')) throw new Error('This test isn’t available in that language yet.');
+      if (r.error.message.includes('no_access')) throw new Error('You don’t have access to this test any more.');
+      if (r.error.code !== 'PGRST202') throw friendly(r.error);
+      // Migration 0019 not run yet: take the test the way it worked before.
+      await live.loadPaper(testId);
+      const s = db.read(); const t = s.tests.find((x) => x.id === testId);
+      const questions = (t?.questionIds ?? []).map((id) => s.questions.find((q) => q.id === id)).filter((q): q is Question => !!q && inLanguage(q, lang));
+      if (!questions.length) throw new Error('This test isn’t available in that language yet.');
+      return { startMs: Date.now(), questions };
+    }
+    const j = r.data as Row;
+    return { sittingId: j.sitting_id, startMs: Date.now(), questions: (j.questions as Row[]).map(fromJson) };
+  },
+  /** The same questions again after a refresh; null if that test was already handed in. */
+  async resumePaper(sittingId: string): Promise<Question[] | null> {
+    const r = await supabase().rpc('resume_paper', { p_sitting: sittingId });
+    if (r.error) throw friendly(r.error);
+    const j = r.data as Row | null;
+    return j && !j.done ? (j.questions as Row[]).map(fromJson) : null;
+  },
+  /** A finished attempt's questions as they were when it was taken. */
+  async loadAttemptPaper(attemptId: string): Promise<void> {
+    const a = db.read().attempts.find((x) => x.id === attemptId);
+    if (!a || a.paper) return;
+    const r = await supabase().rpc('attempt_paper', { p_attempt: attemptId });
+    if (r.error || !r.data) return;   // taken before 0019: the current questions are shown
+    const paper = (r.data as Row[]).map(fromJson);
+    apply((d) => ({ ...d, attempts: d.attempts.map((x) => (x.id === attemptId ? { ...x, paper } : x)) }));
+  },
 
   /** The questions of a test the signed-in student may take (without answers). */
   async loadPaper(testId: string): Promise<boolean> {
@@ -567,17 +676,23 @@ export const live = {
     const answers = Object.fromEntries(Object.entries(a.answers).map(([qid, sel]) => [qDb(qid), sel.map((o) => dbOptionId(qid, o))]));
     const r = await supabase().rpc('record_attempt', {
       p_test: tDb(a.testId), p_answers: answers, p_marked: a.marked.map(qDb), p_started: a.startedAt,
-      p_time_taken: a.timeTakenSec, p_auto: a.autoSubmitted, p_lang: a.language ?? 'en',
+      p_time_taken: a.timeTakenSec, p_auto: a.autoSubmitted, p_lang: a.language ?? 'en', ...(a.sittingId ? { p_sitting: a.sittingId } : {}),
     });
     if (r.error) throw new Error(r.error.message.includes('no_access') ? 'Your access to this test has ended, so the answers weren’t saved.' : `Couldn’t save your answers: ${r.error.message}`);
-    const res = r.data as { attempt_id: string; submitted_at: string; review: { question_id: string; correct: string[]; explanation: string }[] };
+    const res = r.data as { attempt_id: string; submitted_at: string; score: number; max_score?: number; correct_count?: number; incorrect_count?: number; review: { question_id: string; correct: string[]; explanation: string; explanation_te?: string }[] };
     const keys = new Map(res.review.map((x) => [x.question_id, x]));
-    const attempt: Attempt = { ...a, answers: Object.fromEntries(Object.entries(a.answers).map(([qid, sel]) => [qDb(qid), sel.map((o) => dbOptionId(qid, o))])), marked: a.marked.map(qDb), id: res.attempt_id, submittedAt: res.submitted_at };
+    const teWith = (q: Question) => (q.te && keys.get(q.id)?.explanation_te ? { te: { ...q.te, explanation: keys.get(q.id)!.explanation_te } } : {});
+    const attempt: Attempt = { ...a, answers: Object.fromEntries(Object.entries(a.answers).map(([qid, sel]) => [qDb(qid), sel.map((o) => dbOptionId(qid, o))])), marked: a.marked.map(qDb), id: res.attempt_id, submittedAt: res.submitted_at,
+      questionIds: res.review.map((x) => x.question_id),
+      marks: res.max_score === undefined ? undefined : { score: Number(res.score), maxScore: Number(res.max_score), correct: res.correct_count ?? 0, incorrect: res.incorrect_count ?? 0 },
+      paper: a.paper?.map((q) => ({ ...q, ...teWith(q), correct: keys.get(q.id)?.correct ?? [], explanation: keys.get(q.id)?.explanation ?? '' })) };
     apply((d) => ({
       ...d,
-      attempts: [attempt, ...d.attempts],
+      attempts: [attempt, ...d.attempts.filter((x) => x.id !== attempt.id)],
       tests: d.tests.map((t) => (t.id === a.testId ? { ...t, attempts: t.attempts + 1 } : t)),
-      questions: d.questions.map((q) => { const k = keys.get(q.id); return k ? { ...q, correct: k.correct, explanation: k.explanation || q.explanation } : q; }),
+      // Revision and bookmarks read the question list; an admin's list already holds the current answers.
+      questions: d.users.find((u) => u.id === d.sessionUserId)?.role === 'admin' ? d.questions
+        : mergeQuestions(d.questions, attempt.paper ?? []).map((q) => { const k = keys.get(q.id); return k ? { ...q, ...teWith(q), correct: k.correct, explanation: k.explanation || q.explanation } : q; }),
     }));
     return attempt;
   },

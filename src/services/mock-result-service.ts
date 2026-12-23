@@ -1,5 +1,5 @@
 /** Attempts, scoring and access rules for results. */
-import type { Attempt, Result, Test } from '@/types';
+import type { Attempt, Lang, Result, Test } from '@/types';
 import { computeResult } from '@/lib/scoring';
 import { attemptAccess, type AttemptAccess } from '@/lib/access';
 import { db, latency, uid } from './mock-db';
@@ -30,13 +30,19 @@ export const resultService = {
     return { count: mine.length, last: { attemptId: mine[0].id, percentage: r.percentage, score: r.score, maxScore: r.maxScore, at: mine[0].submittedAt } };
   },
 
+  /** Start a test: the server fixes its questions for this sitting, in the chosen language only. */
+  startTest: (testId: string, lang: Lang) => live.startPaper(testId, lang),
+  /** The questions of a sitting already under way; null when it was submitted meanwhile. */
+  resumeTest: (sittingId: string) => live.resumePaper(sittingId),
+
   async submitAttempt(input: Omit<Attempt, 'id' | 'submittedAt'>): Promise<Attempt> {
     // The server saves and marks the test (the answer key never reaches the browser first).
     return live.recordAttempt(input);
   },
 
   async getResult(attemptId: string, viewerId: string): Promise<{ result: Result; attemptNumber: number; totalAttempts: number } | null> {
-    await latency(250, 450);
+    await live.ready();
+    await live.loadAttemptPaper(attemptId);   // the questions as they were when the test was taken
     const s = db.read();
     const attempt = s.attempts.find((a) => a.id === attemptId);
     const viewer = s.users.find((u) => u.id === viewerId);

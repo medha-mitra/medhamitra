@@ -1,19 +1,27 @@
-import type { Category, Question, Test, TestLanguage } from '@/types';
+import type { Lang, Question, Test, TestLanguage } from '@/types';
+import { inLanguage, langCounts } from './lang';
 
-/**
- * A test's language. Admins (who have every question) work it out from the questions: all written in Telugu
- * with no English → Telugu only; all with a Telugu version → English + Telugu; otherwise English only.
- * Students use the language saved with the test. The Telugu category is always Telugu only.
- */
-export function testLanguage(t: Test, questions: Question[], cats: Category[]): TestLanguage {
-  if (cats.find((c) => c.id === t.categoryId && (c.slug === 'telugu' || c.name.trim().toLowerCase() === 'telugu'))) return 'te';
-  const qs = t.questionIds.map((id) => questions.find((q) => q.id === id)).filter((q): q is Question => !!q);
-  if (qs.length && qs.length === t.questionIds.length) {
-    if (qs.every((q) => !q.te?.text?.trim() && TELUGU_RE.test(q.text))) return 'te';
-    if (qs.every((q) => !!q.te?.text?.trim())) return 'bi';
-    return 'en';
-  }
-  return t.language ?? 'en';
+/** The test's questions, when this browser has all of them (admins always do). */
+function known(t: Test, questions: Question[]): Question[] | null {
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const qs = t.questionIds.map((id) => byId.get(id)).filter((q): q is Question => !!q);
+  return qs.length && qs.length === t.questionIds.length ? qs : null;
 }
-const TELUGU_RE = /[\u0C00-\u0C7F]/;
 
+/** How many of a test's questions exist in each language. Students get the numbers from the database. */
+export function testLangCounts(t: Test, questions: Question[]): Record<Lang, number> {
+  const qs = known(t, questions);
+  if (qs) return langCounts(qs);
+  return t.langCounts ?? { en: t.language === 'te' ? 0 : t.questionIds.length, te: t.language === 'te' || t.language === 'bi' ? t.questionIds.length : 0 };
+}
+
+/** A test's language label, from the languages it can be taken in. Always worked out from the questions themselves. */
+export function testLanguage(t: Test, questions: Question[]): TestLanguage {
+  const n = testLangCounts(t, questions);
+  return n.te ? (n.en ? 'bi' : 'te') : 'en';
+}
+/** Can the test be taken in what the language filter asks for? "Telugu" includes English + Telugu tests. */
+export const offeredIn = (t: Test, questions: Question[], want: TestLanguage) => {
+  const n = testLangCounts(t, questions);
+  return want === 'bi' ? !!n.en && !!n.te : n[want] > 0;
+};

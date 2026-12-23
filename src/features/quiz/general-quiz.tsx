@@ -8,14 +8,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LuCheck, LuChevronLeft, LuChevronRight, LuPause, LuPlay } from 'react-icons/lu';
 import { GENERAL, type Lang, type Question } from '@/types';
-import { QuizLangToggle } from './lang-toggle';
+import { LanguageButtons, pickLanguage } from '@/components/language-buttons';
+import { ScrollRow } from '@/components/scroll-row';
 import { lookup } from '@/services';
-import { cn } from '@/lib/utils';
+import { cn, OPTION_LETTERS } from '@/lib/utils';
 import { useT } from '@/lib/i18n';
 import { CricketBall } from '@/components/cricket-ball';
 import { BeachBall } from '@/components/beach-ball';
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
-import { isTeluguScript, localize } from '@/lib/lang';
+import { inLanguage, isTeluguScript, langCounts, localize } from '@/lib/lang';
 import { usePrefs } from '@/lib/prefs';
 import { useDataVersion, useSession } from '@/hooks';
 import { live } from '@/services/live/sync';
@@ -34,15 +35,14 @@ const kidsTopic = (q: Question) => {
   return subs.some((s) => s.name === q.published.subject) ? q.published.subject : GENERAL;
 };
 
-/** Single-answer questions (pictures included): no passages, pairs or assertions. */
-function matching(filter: string, kids: boolean): Question[] {
-  return lookup.questions().filter((q) => (q.type === 'single' || q.type === 'truefalse' || q.type === 'image')
-    && !q.passage && !q.assertion && !q.matchPairs?.length && q.correct.length === 1
+/** The quiz's questions in one subject (or topic) and one language. Every question type can play. */
+function matching(filter: string, kids: boolean, lang?: Lang): Question[] {
+  return lookup.questions().filter((q) => q.correct.length > 0 && (!lang || inLanguage(q, lang))
     && (kids
       // Kids quiz: the questions admins put in the Kids quiz; the tabs are its topics, General included.
       ? q.quizPools?.includes('kids') && (filter === 'all' || kidsTopic(q) === filter)
-      // Quiz: the questions admins put in the Quiz, never the kids questions.
-      : q.quizPools?.includes('quiz') && q.categoryId !== KIDS_CATEGORY_ID && (filter === 'all' || q.categoryId === filter)));
+      // Quiz: the questions admins put in the Regular Quiz.
+      : q.quizPools?.includes('quiz') && (filter === 'all' || q.categoryId === filter)));
 }
 
 /** Up to 12 of them, in a fresh order on every visit. */
@@ -71,7 +71,7 @@ function Countdown({ msLeft, revealed, paused, kids }: { msLeft: number; reveale
 export function GeneralQuiz({ className, kids = false }: { className?: string; kids?: boolean }) {
   const t = useT();
   const { uiLang } = usePrefs();
-  const cats = lookup.categories();
+  const cats = lookup.allCategories();
   const { user } = useSession();
   const [cat, setCat] = useState('all');
   // Re-check when the data arrives from the database (the quiz may open before it has loaded),
@@ -79,7 +79,13 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
   useDataVersion();
   const poolName = kids ? 'kids' : 'quiz';
   const poolState = live.quizPoolState(poolName);
-  const found = matching(cat, kids);
+  // English / Telugu switch at the top right of the card (starts in the site's language).
+  const [wanted, setViewLang] = useState<Lang>(uiLang === 'te' ? 'te' : 'en');
+  useEffect(() => setViewLang(uiLang === 'te' ? 'te' : 'en'), [uiLang]);
+  const counts = langCounts(matching('all', kids));
+  const viewLang = pickLanguage(wanted, counts);
+  const locked = live.lockedPremium(poolName);
+  const found = matching(cat, kids, viewLang);
   const foundKey = found.map((x) => x.id).join(',');
   const questions = useMemo(() => shuffled(found), [foundKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [index, setIndex] = useState(0);
@@ -90,13 +96,12 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
   const [visible, setVisible] = useState(true);
   const box = useRef<HTMLDivElement>(null);
 
-  // English / Telugu switch at the top right of the card (starts in the site's language).
-  const [viewLang, setViewLang] = useState<Lang>(uiLang === 'te' ? 'te' : 'en');
-  useEffect(() => setViewLang(uiLang === 'te' ? 'te' : 'en'), [uiLang]);
   const raw = questions[index % Math.max(1, questions.length)];
   const q = raw ? localize(raw, viewLang) : raw;
   const running = !paused && inView && visible && !!q;
-  const phaseMs = phase === 'ask' ? ASK_MS : REVEAL_MS;
+  // Longer to read: a passage, two lists or an assertion gets twice the time.
+  const askMs = q && (q.passage || q.assertion || q.matchPairs?.length) ? ASK_MS * 2 : ASK_MS;
+  const phaseMs = phase === 'ask' ? askMs : REVEAL_MS;
 
   // Only play while on screen and while the tab is visible. Re-attached when the questions arrive,
   // because the card (and so `box`) only exists once there is a question to show.
@@ -125,7 +130,9 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
     else goTo(index + 1);
   }, [elapsed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { setIndex(0); setPhase('ask'); setElapsed(0); }, [cat]);
+  useEffect(() => { setIndex(0); setPhase('ask'); setElapsed(0); }, [cat, viewLang]);
+  // A subject with nothing in the newly chosen language: back to all subjects.
+  useEffect(() => { if (cat !== 'all' && !found.length) setCat('all'); }, [cat, found.length]);
 
   if (!q) {
     // No question to show: say why, in the quiz's own card, instead of an empty space.
@@ -147,11 +154,11 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
             ) : (
               <>
                 <p className="font-semibold text-ink">No questions have been added to the {quizName} yet.</p>
-                <p className="mt-1">An administrator needs to add questions to it. Please check back soon.</p>
+                <p className="mt-1">{locked > 0 ? `${locked} premium question${locked === 1 ? '' : 's'} open${locked === 1 ? 's' : ''} with a free trial or any paid test.` : 'An administrator needs to add questions to it. Please check back soon.'}</p>
                 {isAdmin && (
                   <p className="mt-2 text-[14px] text-ink-3">
                     Add them in <Link to="/admin/upload" className="font-semibold text-pen hover:underline">Upload papers</Link> (choose {quizName}),
-                    or tick “{quizName}” under “Show in quizzes” when editing a single-answer or true/false question in the question bank.
+                    or tick “{kids ? 'Kids Quiz' : 'Regular Quiz'}” beside a question in the question bank.
                   </p>
                 )}
               </>
@@ -162,20 +169,20 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
     );
   }
   const revealed = phase === 'reveal';
-  const answer = q.options.find((o) => q.correct.includes(o.id))?.text ?? '';
+  const answer = q.options.filter((o) => q.correct.includes(o.id)).map((o) => o.text).join(', ');
   const category = lookup.category(q.categoryId);
   const usable = kids
     ? [GENERAL, ...(lookup.category(KIDS_CATEGORY_ID)?.subcategories ?? []).map((s) => s.name)]
-        .filter((name) => matching(name, true).length)
+        .filter((name) => matching(name, true, viewLang).length)
         .map((name) => ({ id: name, name }))
-    : cats.filter((c) => matching(c.id, false).length);
+    : cats.filter((c) => matching(c.id, false, viewLang).length);
   const topicName = kids ? kidsTopic(q) : category?.name;
 
   return (
     <div ref={box} className={cn('light-scope card-white overflow-hidden border', kids ? 'kids-card rounded-[28px]' : 'glow-frame rounded-2xl border-line', className)}>
-      <div className={cn('no-scrollbar flex gap-2 overflow-x-auto border-b px-4 py-3 sm:px-6', kids ? 'border-[#ffe3a3] bg-[#fff8e6]' : 'border-line bg-paper')} role="tablist" aria-label={kids ? 'Kids quiz topic' : 'Quiz subject'}>
+      <ScrollRow label={kids ? 'Kids quiz topics' : 'Quiz subjects'} className={cn('border-b px-4 py-2 sm:px-6', kids ? 'border-[#ffe3a3] bg-[#fff8e6]' : 'border-line bg-paper')}>
         {[{ id: 'all', name: kids ? 'All topics' : 'All subjects' }, ...usable].map((c, i) => (
-          <button key={c.id} role="tab" aria-selected={cat === c.id} onClick={() => setCat(c.id)}
+          <button key={c.id} type="button" aria-pressed={cat === c.id} onClick={() => setCat(c.id)}
             className={cn('shrink-0 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors',
               kids
                 ? cat === c.id ? 'text-white shadow-[0_6px_14px_-8px_rgb(0_0_0/0.5)]' : 'bg-white text-[#2b2f5c] ring-1 ring-[#f1dca8] hover:bg-[#fff1cc]'
@@ -184,25 +191,28 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
             {t(c.name)}
           </button>
         ))}
-      </div>
+      </ScrollRow>
 
       <div className="p-5 sm:p-7">
         <div className="flex items-start gap-4">
           <Countdown msLeft={Math.max(0, phaseMs - elapsed)} revealed={revealed} paused={paused || !inView} kids={kids} />
           <div className="min-w-0 flex-1">
-            <QuizLangToggle value={viewLang} onChange={setViewLang} className="float-right ml-3" />
+            <LanguageButtons value={viewLang} onChange={setViewLang} counts={counts} label="Quiz language" className="float-right mb-1 ml-3" />
             <p className="text-[13px] text-ink-3">
               Question {index + 1} of {questions.length}{topicName && <> · <span className={cn('font-semibold', kids ? 'text-[#e0457b]' : 'text-royal')}>{t(topicName)}</span></>}
             </p>
             <p className="mt-0.5 text-[13px] font-medium text-ink-3" aria-live="polite">
-              {paused ? 'Paused' : revealed ? 'Next question in a moment…' : 'Think of your answer. It appears in 10 seconds.'}
+              {paused ? 'Paused' : revealed ? 'Next question in a moment…' : `Think of your answer. It appears in ${askMs / 1000} seconds.`}
             </p>
           </div>
         </div>
 
         <div key={`${cat}-${index}`} className="slide-in mt-5">
-          {viewLang === 'te' && raw && !raw.te?.text?.trim() && !isTeluguScript(raw.text) && <p className="mb-1 text-[12px] text-ink-4">No Telugu version yet: showing English.</p>}
           <h3 lang={isTeluguScript(q.text) ? 'te' : undefined} className={cn('font-bold leading-snug text-ink', kids ? 'text-[21px] sm:text-[24px]' : 'text-[19px] sm:text-[21px]')}>{q.text}</h3>
+          {q.passage && <p className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-line bg-paper p-3.5 text-[15px] leading-relaxed text-ink-2">{q.passage}</p>}
+          {q.assertion && <p className="mt-3 rounded-xl border border-line bg-paper p-3.5 text-[15px] leading-relaxed text-ink-2"><b>A:</b> {q.assertion}<br /><b>R:</b> {q.reason}</p>}
+          {!!q.matchPairs?.length && <ul className="mt-3 divide-y divide-line rounded-xl border border-line text-[15px]">{q.matchPairs.map((p, i) => <li key={i} className="grid grid-cols-2 gap-3 px-3.5 py-2"><span>{p.left}</span><span>{p.right}</span></li>)}</ul>}
+          {(q.type === 'multiple' || q.type === 'assertion' || q.type === 'match') && q.options.length > 1 && <ul className="mt-3 grid gap-1.5 text-[15px] text-ink-2 sm:grid-cols-2">{q.options.map((o, i) => <li key={o.id}><b className="text-ink">{OPTION_LETTERS[i]}.</b> {o.text}</li>)}</ul>}
           {q.imageDataUrl && (
             <figure className="mt-4 overflow-hidden rounded-2xl border border-line bg-paper">
               <img src={q.imageDataUrl} alt={q.imageAlt ?? 'Question picture'} className="mx-auto max-h-60 w-full object-contain" />
@@ -214,14 +224,15 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
             {revealed ? (
               <div className="animate-pop" role="status">
                 <p className="text-[13px] font-bold uppercase tracking-[0.12em] text-ok">{t('Answer')}</p>
-                <p lang={isTeluguScript(answer) ? 'te' : undefined} className="mt-1.5 font-display text-[34px] font-bold leading-tight text-ink sm:text-[46px]">{answer}</p>
+                <p lang={isTeluguScript(answer) ? 'te' : undefined} className={cn('mt-1.5 font-display font-bold leading-tight text-ink', answer.length > 40 ? 'text-[22px] sm:text-[28px]' : 'text-[34px] sm:text-[46px]')}>{answer}</p>
               </div>
             ) : (
-              <p className="text-[15px] font-medium text-ink-3">{t('Think of your answer: it appears in 10 seconds, in big letters')}</p>
+              <p className="text-[15px] font-medium text-ink-3">{askMs === ASK_MS ? t('Think of your answer: it appears in 10 seconds, in big letters') : 'Think of your answer'}</p>
             )}
           </div>
         </div>
 
+        {locked > 0 && <p className="mt-4 rounded-lg bg-marker-50 px-3 py-2 text-[13px] text-ink-2">{locked} more premium question{locked === 1 ? '' : 's'} open{locked === 1 ? 's' : ''} with a free trial or any paid test.</p>}
         {/* Progress through the current step: thin bar under the question. */}
         <div className="mt-6 h-1 overflow-hidden rounded-full bg-sunken" aria-hidden>
           <div className={cn('h-full rounded-full', revealed ? 'bg-ok' : kids ? 'bg-[#ffb020]' : 'bg-royal')} style={{ width: `${Math.min(100, (elapsed / phaseMs) * 100)}%`, transition: `width ${TICK}ms linear` }} />

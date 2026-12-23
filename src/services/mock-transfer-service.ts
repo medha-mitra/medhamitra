@@ -5,10 +5,12 @@
  * and optionally records missing from the file are removed.
  * Phase 2: run the same validation server-side and apply it in one transaction.
  */
-import { GENERAL, type CategoryIcon, type Difficulty, type Level, type PlatformSettings, type Question, type QuestionType, type Test } from '@/types';
+import { GENERAL, type CategoryIcon, type Difficulty, type Level, type PlatformSettings, type Question, type QuestionType, type QuizPool, type Test } from '@/types';
 import { userTypeOf } from '@/lib/access';
 import { splitList, toCsv, type CsvRow } from '@/lib/csv';
 import { db, latency, uid } from './mock-db';
+import { live } from './live/sync';
+import { dbOptionId } from './live/ids';
 
 export type DatasetKey = 'categories' | 'tests' | 'questions' | 'users' | 'transactions' | 'prices' | 'settings' | 'performance';
 
@@ -17,7 +19,8 @@ export interface ImportPlan {
   updated: number;
   removed: number;
   errors: string[];
-  apply: (removeMissing: boolean) => void;
+  /** Resolves once the database has saved the file; rejects with the reason if it refuses. */
+  apply: (removeMissing: boolean) => Promise<void>;
 }
 
 interface Dataset {
@@ -35,7 +38,8 @@ const levels: Level[] = ['general', 'easy', 'medium', 'hard'];
 const qTypes: QuestionType[] = ['single', 'multiple', 'truefalse', 'image', 'passage', 'assertion', 'match'];
 const num = (v: string, fallback: number) => (v === '' || Number.isNaN(Number(v)) ? fallback : Number(v));
 const bool = (v: string) => ['true', 'yes', '1', 'y'].includes(v.toLowerCase());
-const cleanId = (v: string) => v.replace(/[^a-zA-Z0-9]/g, '');
+/** Ids keep their hyphens: they are UUIDs, and a changed id would create a second copy instead of updating. */
+const cleanId = (v: string) => v.replace(/[^a-zA-Z0-9-]/g, '');
 
 function upsert<T extends { id: string }>(existing: T[], incoming: T[], removeMissing: boolean): T[] {
   const ids = new Set(incoming.map((x) => x.id));
@@ -68,7 +72,7 @@ const datasets: Record<DatasetKey, Dataset> = {
       const inUse = s.categories.filter((cat) => !incoming.some((x) => x.id === cat.id) && s.tests.some((t) => t.categoryId === cat.id));
       return {
         created: c.created, updated: c.updated, removed: c.removedIfAll - inUse.length, errors,
-        apply: (rm) => db.write((d) => ({ ...d, categories: upsert(d.categories, incoming, false).filter((cat) => !rm || incoming.some((x) => x.id === cat.id) || inUse.some((u) => u.id === cat.id)) })),
+        apply: (rm) => live.save((d) => ({ ...d, categories: upsert(d.categories, incoming, false).filter((cat) => !rm || incoming.some((x) => x.id === cat.id) || inUse.some((u) => u.id === cat.id)) })),
       };
     },
   },
@@ -97,17 +101,17 @@ const datasets: Record<DatasetKey, Dataset> = {
         } as Test];
       });
       const c = count(s.tests, incoming);
-      return { created: c.created, updated: c.updated, removed: c.removedIfAll, errors, apply: (rm) => db.write((d) => ({ ...d, tests: upsert(d.tests, incoming, rm) })) };
+      return { created: c.created, updated: c.updated, removed: c.removedIfAll, errors, apply: (rm) => live.save((d) => ({ ...d, tests: upsert(d.tests, incoming, rm) })) };
     },
   },
   questions: {
     label: 'Question bank', filename: 'medha-mitra-question-bank.csv', canUpload: true, canRemoveMissing: false,
     // subject / difficulty are the draft tags; uploading them saves drafts, which go live when an admin presses Publish.
     columns: ['id', 'type', 'category_id', 'subject', 'difficulty', 'question', 'option_a', 'option_b', 'option_c', 'option_d', 'option_e', 'correct', 'explanation', 'passage', 'assertion', 'reason',
-      'question_te', 'option_a_te', 'option_b_te', 'option_c_te', 'option_d_te', 'option_e_te'],
+      'question_te', 'option_a_te', 'option_b_te', 'option_c_te', 'option_d_te', 'option_e_te', 'premium', 'quizzes'],
     rows: () => db.read().questions.map((q) => [q.id, q.type, q.categoryId, q.subject, q.difficulty, q.text, ...[0, 1, 2, 3, 4].map((i) => q.options[i]?.text ?? ''),
-      q.correct.map((c) => c.toUpperCase()).join(' | '), q.explanation, q.passage ?? '', q.assertion ?? '', q.reason ?? '',
-      q.te?.text ?? '', ...[0, 1, 2, 3, 4].map((i) => q.te?.options[i] ?? '')]),
+      q.correct.map((c) => 'ABCDEF'[q.options.findIndex((o) => o.id === c)] ?? '').join(' | '), q.explanation, q.passage ?? '', q.assertion ?? '', q.reason ?? '',
+      q.te?.text ?? '', ...[0, 1, 2, 3, 4].map((i) => q.te?.options[i] ?? ''), q.premium ? 'yes' : 'no', (q.quizPools ?? []).join(' | ')]),
     plan: (rows) => {
       const s = db.read();
       const errors: string[] = [];
@@ -116,23 +120,30 @@ const datasets: Record<DatasetKey, Dataset> = {
         const opts = ['option_a', 'option_b', 'option_c', 'option_d', 'option_e'].map((k) => r[k]).filter(Boolean);
         const correct = splitList(r.correct.replace(/,/g, '|')).map((c) => c.toLowerCase()).filter((c) => 'abcde'.indexOf(c) >= 0 && 'abcde'.indexOf(c) < opts.length);
         if (!r.question) { errors.push(`${line}: question text is required.`); return []; }
-        if (opts.length < 2) { errors.push(`${line}: at least two options are required.`); return []; }
+        const existing = s.questions.find((x) => x.id === cleanId(r.id));
+        if (opts.length < (existing?.options.length === 1 ? 1 : 2)) { errors.push(`${line}: at least two options are required.`); return []; }
         if (!correct.length) { errors.push(`${line}: “correct” must name an existing option, e.g. B.`); return []; }
         if (!s.categories.some((c) => c.id === r.category_id)) { errors.push(`${line}: category_id “${r.category_id}” doesn’t exist.`); return []; }
         const id = cleanId(r.id) || uid('q');
         const prev = s.questions.find((q) => q.id === id);
+        const optId = (k: number) => prev?.options[k]?.id ?? dbOptionId(id, 'abcde'[k]);
+        if (r.subject && r.subject !== GENERAL && !s.categories.find((c) => c.id === r.category_id)?.subcategories.some((x) => x.name === r.subject)) {
+          errors.push(`${line}: subcategory “${r.subject}” isn’t in that category.`); return [];
+        }
         return [{
           ...(prev ?? { createdAt: new Date().toISOString() }),
+          premium: r.premium === undefined ? prev?.premium : bool(r.premium),
+          quizPools: r.quizzes === undefined ? prev?.quizPools : splitList(r.quizzes).map((x) => x.toLowerCase()).filter((x): x is QuizPool => ['today', 'quiz', 'kids'].includes(x)),
           id, type: (qTypes.includes(r.type as QuestionType) ? r.type : correct.length > 1 ? 'multiple' : 'single') as QuestionType,
           categoryId: r.category_id, subject: r.subject || GENERAL, difficulty: levels.includes(r.difficulty as Level) ? (r.difficulty as Level) : 'general',
-          published: prev?.published ?? { subject: GENERAL, difficulty: 'general' },
-          text: r.question, options: opts.map((t, k) => ({ id: 'abcde'[k], text: t })), correct, explanation: r.explanation || '',
+          published: prev && prev.categoryId === r.category_id ? prev.published : { subject: GENERAL, difficulty: 'general' },
+          text: r.question, options: opts.map((t, k) => ({ id: optId(k), text: t })), correct: correct.map((c) => optId('abcde'.indexOf(c))), explanation: r.explanation || '',
           passage: r.passage || undefined, assertion: r.assertion || undefined, reason: r.reason || undefined,
-          te: r.question_te ? { text: r.question_te, options: opts.map((_, k) => r[`option_${'abcde'[k]}_te`] ?? '') } : prev?.te,
+          te: r.question_te ? { ...prev?.te, text: r.question_te, options: opts.map((_, k) => r[`option_${'abcde'[k]}_te`] ?? '') } : prev?.te,
         } as Question];
       });
       const c = count(s.questions, incoming);
-      return { created: c.created, updated: c.updated, removed: 0, errors, apply: () => db.write((d) => ({ ...d, questions: upsert(d.questions, incoming, false) })) };
+      return { created: c.created, updated: c.updated, removed: 0, errors, apply: () => live.save((d) => ({ ...d, questions: upsert(d.questions, incoming, false) })) };
     },
   },
   users: {
@@ -151,7 +162,7 @@ const datasets: Record<DatasetKey, Dataset> = {
           trialEndsAt: /^\d{4}-\d{2}-\d{2}$/.test(r.trial_ends ?? '') ? `${r.trial_ends}T23:59:00.000Z` : u.trialEndsAt,
           status: (r.status === 'suspended' ? 'suspended' : r.status === 'active' ? 'active' : u.status) as 'active' | 'suspended' }];
       });
-      return { created: 0, updated: updates.length, removed: 0, errors, apply: () => db.write((d) => ({ ...d, users: d.users.map((u) => updates.find((x) => x.id === u.id) ?? u) })) };
+      return { created: 0, updated: updates.length, removed: 0, errors, apply: () => live.save((d) => ({ ...d, users: d.users.map((u) => updates.find((x) => x.id === u.id) ?? u) })) };
     },
   },
   transactions: {
@@ -181,7 +192,7 @@ const datasets: Record<DatasetKey, Dataset> = {
         if (price !== 0 && price !== paid) { errors.push(`Row ${i + 2}: price must be 0 (free) or ${paid}.`); return []; }
         return price === t.price ? [] : [{ id: t.id, price }];
       });
-      return { created: 0, updated: changes.length, removed: 0, errors, apply: () => db.write((d) => ({ ...d, tests: d.tests.map((t) => ({ ...t, price: changes.find((c) => c.id === t.id)?.price ?? t.price })) })) };
+      return { created: 0, updated: changes.length, removed: 0, errors, apply: () => live.save((d) => ({ ...d, tests: d.tests.map((t) => ({ ...t, price: changes.find((c) => c.id === t.id)?.price ?? t.price })) })) };
     },
   },
   settings: {
@@ -203,7 +214,7 @@ const datasets: Record<DatasetKey, Dataset> = {
         if (typeof before === 'number' && Number.isNaN(v as number)) { errors.push(`Row ${i + 2}: “${r.setting}” must be a number.`); return; }
         if (JSON.stringify(v) !== JSON.stringify(before)) (patch as Record<string, unknown>)[k] = v;
       });
-      return { created: 0, updated: Object.keys(patch).length, removed: 0, errors, apply: () => db.write((d) => ({ ...d, settings: { ...d.settings, ...patch } })) };
+      return { created: 0, updated: Object.keys(patch).length, removed: 0, errors, apply: () => live.save((d) => ({ ...d, settings: { ...d.settings, ...patch } })) };
     },
   },
   performance: {

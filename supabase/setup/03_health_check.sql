@@ -16,6 +16,12 @@ union all
 select 'website can read tables (API grants)', case when has_table_privilege('authenticated', 'public.profiles', 'select')
   then 'ok' else 'MISSING: run 0008_api_grants.sql (otherwise logged-in users show as logged out)' end
 union all
+select 'question management (0019)', case when to_regprocedure('public.start_paper(uuid,content_lang)') is not null
+   and to_regclass('public.question_versions') is not null
+  then 'ok' else 'MISSING: run 0019_question_management.sql' end
+union all
+select 'free trial length', trial_days || ' days' from settings
+union all
 select 'settings row', case when count(*) = 1 then 'ok' else 'MISSING: run 0001_schema.sql' end from settings
 union all
 select 'starter content', case when count(*) >= 10 then 'ok' else 'EMPTY: run 0004_seed.sql' end from categories

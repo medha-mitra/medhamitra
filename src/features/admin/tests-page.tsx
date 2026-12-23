@@ -10,6 +10,7 @@ import { sectionLabel } from '@/lib/sections';
 import { DataTransfer } from './data-transfer';
 import { AdminHeader } from '@/components/layout/admin-layout';
 import { PublishStatus } from './shared';
+import { usePublish } from './publish-dialog';
 
 /** Test name with inline rename: pencil, type, Enter to save, Escape to cancel. */
 function TestName({ test, editing, onEdit, onDone }: { test: Test; editing: boolean; onEdit: () => void; onDone: () => void }) {
@@ -51,15 +52,10 @@ export function AdminTestsPage() {
   const [cat, setCat] = useState('all');
   const [del, setDel] = useState<Test | null>(null);
   const query = useDebounced(q);
+  const publish = usePublish();
   const { data, loading } = useQuery(() => testService.listTests({ query, sort: 'newest', categories: cat === 'all' ? [] : [cat] }, { includeDrafts: true }), [query, cat]);
   const rows = (data ?? []).filter((t) => status === 'all' || t.status === status);
   const counts = { all: data?.length ?? 0, published: data?.filter((t) => t.status === 'published').length ?? 0, draft: data?.filter((t) => t.status === 'draft').length ?? 0 };
-
-  const togglePublish = async (t: Test) => {
-    const next = t.status === 'published' ? 'draft' : 'published';
-    try { await testService.setTestStatus(t.id, next); toast({ tone: 'success', title: next === 'published' ? `Published ${t.title}` : `Unpublished ${t.title}` }); }
-    catch (e) { toast({ tone: 'error', title: 'Couldn’t publish', description: (e as Error).message }); }
-  };
 
   const actions = (t: Test) => (
     <div onClick={(e) => e.stopPropagation()}>
@@ -68,7 +64,7 @@ export function AdminTestsPage() {
           { label: 'Rename', icon: <LuPencil className="h-4 w-4" />, onSelect: () => setRenaming(t.id) },
           { label: 'Edit', icon: <LuPencil className="h-4 w-4" />, onSelect: () => navigate(`/admin/tests/${t.id}/edit`) },
           { label: 'Preview', icon: <LuEye className="h-4 w-4" />, onSelect: () => navigate(`/admin/tests/${t.id}/preview`) },
-          { label: t.status === 'published' ? 'Unpublish' : 'Publish', icon: t.status === 'published' ? <LuEyeOff className="h-4 w-4" /> : <LuSend className="h-4 w-4" />, onSelect: () => togglePublish(t) },
+          { label: t.status === 'published' ? 'Unpublish' : 'Publish', icon: t.status === 'published' ? <LuEyeOff className="h-4 w-4" /> : <LuSend className="h-4 w-4" />, onSelect: () => publish.ask(t) },
           'divider',
           { label: 'Delete', icon: <LuTrash2 className="h-4 w-4" />, danger: true, onSelect: () => setDel(t) },
         ]} />
@@ -112,8 +108,13 @@ export function AdminTestsPage() {
         )}
       </Card>
       <ConfirmDialog open={!!del} onClose={() => setDel(null)} tone="danger" title={`Delete ${del?.title}?`} confirmLabel="Delete test"
-        description="Students will no longer see this test. Past attempts stay in their history. This can’t be undone."
-        onConfirm={async () => { const t = del!; setDel(null); await testService.deleteTest(t.id); toast({ tone: 'success', title: `Deleted ${t.title}` }); }} />
+        description="Students will no longer see this test. A test that students have already taken can’t be deleted: unpublish it instead. This can’t be undone."
+        onConfirm={async () => {
+          const t = del!; setDel(null);
+          try { await testService.deleteTest(t.id); toast({ tone: 'success', title: `Deleted ${t.title}` }); }
+          catch (e) { toast({ tone: 'error', title: 'Couldn’t delete the test', description: (e as Error).message }); }
+        }} />
+      {publish.dialog}
     </>
   );
 }

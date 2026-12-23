@@ -154,7 +154,7 @@ export function validateRow(row: Omit<ExtractedQuestion, 'errors'>, hasSheet = f
     if (row.options.some((o) => !o.trim())) errors.push('One or more options are empty.');
   }
   const letters = answerLetters(row.answer);
-  if (!letters.length) errors.push(hasSheet ? 'No answer in the paper or the answer sheet. Choose one.' : 'No answer found. Choose one, or attach an answer sheet.');
+  if (!letters.length) errors.push(hasSheet ? 'No answer in the paper or the answer sheet. Choose one.' : 'No answer found in the paper. Choose one.');
   else if (letters.some((l) => LETTERS.indexOf(l) < 0 || LETTERS.indexOf(l) >= row.options.length || !row.options[LETTERS.indexOf(l)]?.trim())) errors.push(`Answer “${row.answer}” does not match an option.`);
   else if (t !== 'multiple' && letters.length > 1) errors.push(`This type has one correct answer, but “${row.answer}” gives ${letters.length}. Pick one, or change the type to Multiple correct.`);
   return errors;

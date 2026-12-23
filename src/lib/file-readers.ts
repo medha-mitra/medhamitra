@@ -5,6 +5,8 @@
  * The libraries live in /vendor/ next to the site and load only when an admin uploads such a file.
  */
 
+import { applyAnswerKeys, splitAnswerKeys } from './answer-key';
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const vendor = (file: string): Promise<any> => import(/* @vite-ignore */ new URL(`/vendor/${file}`, window.location.href).href);
 
@@ -98,7 +100,7 @@ const TELUGU = /[ఀ-౿]/;
  *   (A) Godavari  (B) Krishna  (C) Kaveri  (D) Tungabhadra   (one per line or several on a line; a/b/c/d too)
  *   Answer: A        Explanation: …                          (both optional)
  * A Telugu line straight after the English question (or option) is kept as its Telugu version.
- * An answer key at the end ("1-B, 2-D, 3-A" or "1. B") fills answers that are missing.
+ * An answer list at the end, or after each section, fills answers that are missing (see answer-key.ts).
  *
  * Other question types (see the Word / PDF templates):
  *   12. [True or false] The Kosi is called the Sorrow of Bihar.     Answer: True
@@ -115,8 +117,10 @@ export function parseTextPaper(text: string): TextQuestion[] {
   let q: TextQuestion | null = null;
   let mode: 'text' | 'option' | 'explanation' | 'passage' | 'assertion' | 'reason' = 'text';
   const lines = text.replace(/\r/g, '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const keyStart = lines.findIndex((l) => /^(answer\s*key|answers|key|సమాధానాలు|జవాబులు|సమాధాన కీ)[:\s-]*$/i.test(l));
-  const body = keyStart >= 0 ? lines.slice(0, keyStart) : lines;
+  const { body, blocks } = splitAnswerKeys(lines);
+  /** How many questions came before each answer list. */
+  const upTo: number[] = [];
+  let afterKey = false;
 
   const splitOptions = (l: string) => {
     // "(A) one (B) two" or "A. one B. two" on one line
@@ -128,7 +132,8 @@ export function parseTextPaper(text: string): TextQuestion[] {
   // "[True or false] The Kosi …" → type tag + the rest
   const takeTag = (t: string) => { const m = t.match(/^\[([^\]]{2,40})\]\s*(.*)$/); return m ? { type: m[1], rest: m[2] } : { type: undefined, rest: t }; };
 
-  for (const l of body) {
+  for (const [i, l] of body.entries()) {
+    while (upTo.length < blocks.length && blocks[upTo.length].at <= i) { upTo.push(out.length + (q ? 1 : 0)); afterKey = true; }
     const start = l.match(/^(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[.)]\s*(.*)$/i);
     const opt = /^\(?[A-Fa-f][).:]\s+/.test(l);
     const ans = l.match(/^(?:ans(?:wer)?|correct(?: answer)?|సమాధానం|జవాబు|సరైన సమాధానం)\s*[:\-–]\s*(.+)$/i) ?? l.match(/^(?:ans(?:wer)?\.?|correct answer)\s+\(?([A-Fa-f](?:\s*,\s*[A-Fa-f])*|true|false)\)?\s*$/i);
@@ -145,6 +150,7 @@ export function parseTextPaper(text: string): TextQuestion[] {
     if (start && q && Number(start[1]) === q.number && TELUGU.test(start[2]) && !TELUGU.test(q.text)) { q.te = { text: start[2], options: [] }; mode = 'text'; continue; }
     if (start && !(mode === 'passage' && !takeTag(start[2]).type && q && !q.options.length && Number(start[1]) !== q.number + 1)) {
       if (q) out.push(q);
+      afterKey = false;
       const tagged = takeTag(start[2]);
       q = { number: Number(start[1]), type: tagged.type, text: tagged.rest, options: [], answer: '', explanation: '' };
       mode = 'text';
@@ -153,7 +159,9 @@ export function parseTextPaper(text: string): TextQuestion[] {
       if (inline && /\(?[Bb][).]\s+/.test(inline[2])) { q.text = inline[1]; q.options = splitOptions(`A) ${inline[2]}`); mode = 'option'; }
       continue;
     }
-    if (!q) continue;
+    if (!q || afterKey) continue;
+    // "Section B" just before a question is a heading, not part of the last option.
+    if (/^(?:section|part|విభాగం|భాగం)\s*[-–:]?\s*(?:[A-F]|\d|[IVX]+)\s*(?:[-–:(].*)?$/i.test(l) && /^(?:Q(?:uestion)?\.?\s*)?\d{1,3}\s*[.)]/i.test(body[i + 1] ?? '')) continue;
     if (typeLine) { q.type = typeLine[1]; continue; }
     if (ans) {
       // A Telugu answer after an English one is its Telugu version (quizzes write the answer itself).
@@ -189,14 +197,9 @@ export function parseTextPaper(text: string): TextQuestion[] {
   }
   if (q) out.push(q);
 
-  // Answer key at the end: "1-B", "2. A, C", "3 = True"
-  if (keyStart >= 0) {
-    const key = lines.slice(keyStart + 1).join(' ');
-    for (const m of key.matchAll(/(\d{1,3})\s*[-.:)=]\s*\(?(true|false|నిజం|ఒప్పు|తప్పు|[A-Fa-f](?:\s*[,&]\s*[A-Fa-f])*)(?![A-Za-z])/gi)) {
-      const hit = out.find((x) => x.number === Number(m[1]));
-      if (hit && !hit.answer) hit.answer = m[2];
-    }
-  }
+  // Answer lists at the end of the paper, or of each section, fill the answers that are missing.
+  while (upTo.length < blocks.length) upTo.push(out.length);
+  applyAnswerKeys(out, blocks, upTo);
   return out
     .filter((x) => x.text.trim() || x.assertion?.trim() || x.matchPairs?.length)
     .map((x) => ({ ...x, options: x.options.slice(0, 6), te: x.te ? { text: x.te.text, options: x.options.map((_, k) => x.te!.options[k] ?? '') } : undefined }));

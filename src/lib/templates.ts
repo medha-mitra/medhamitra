@@ -125,7 +125,7 @@ export function howToFill(kind: TemplateKind, lang: TemplateLang = 'en'): string
   };
   return [...common, ...(kind === 'all' ? ORDER.map((t) => per[t]) : [per[kind]]),
     'Question types (Type column): ' + ORDER.map((t) => TYPE_TITLES[t]).join(', ') + '.',
-    'Answers can also come from a separate answer sheet (number and answer).'];
+    'In Word, PDF and text papers, answers can also be listed at the bottom (number and answer, like 1-B, 2-C).'];
 }
 
 /* ---------------- spreadsheet (CSV / Excel) ---------------- */

@@ -74,9 +74,13 @@ function ImportModal({ dataset, onClose }: { dataset: DatasetKey; onClose: () =>
     finally { setBusy(false); }
   };
 
-  const apply = () => {
-    if (!plan) return;
-    plan.apply(removeMissing);
+  const [applying, setApplying] = useState(false);
+  const apply = async () => {
+    if (!plan || applying) return;
+    setApplying(true);
+    try { await plan.apply(removeMissing); }
+    catch (e) { setError((e as Error).message); return; }
+    finally { setApplying(false); }
     toast({ tone: 'success', title: `${info.label} updated`, description: `${plan.updated} updated, ${plan.created} added${removeMissing && plan.removed ? `, ${plan.removed} removed` : ''}.` });
     onClose();
   };
@@ -86,7 +90,7 @@ function ImportModal({ dataset, onClose }: { dataset: DatasetKey; onClose: () =>
       description="Upload an edited CSV. Rows with an existing id overwrite that record; rows with a new or empty id are added."
       footer={<>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button variant="brand" disabled={!plan || plan.created + plan.updated + (removeMissing ? plan.removed : 0) === 0} onClick={apply}>Override {info.label.toLowerCase()}</Button>
+        <Button variant="brand" loading={applying} disabled={!plan || plan.created + plan.updated + (removeMissing ? plan.removed : 0) === 0} onClick={apply}>Override {info.label.toLowerCase()}</Button>
       </>}>
       <input ref={input} type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ''; }} />
       <button type="button" onClick={() => input.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); choose(e.dataTransfer.files[0]); }}

@@ -5,8 +5,11 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
 
 /** Pure scoring function. The backend should run the same rules server-side. */
 export function computeResult(attempt: Attempt, test: Test, questions: Question[]): Result {
-  const byId = new Map(questions.map((q) => [q.id, q]));
-  const perQuestion = test.questionIds
+  const byId = new Map((attempt.paper ?? questions).map((q) => [q.id, q]));
+  // The paper as it was taken: the test's order first, then questions since removed from the test.
+  const inPaper = attempt.paper?.map((q) => q.id) ?? attempt.questionIds;
+  const ids = attempt.paper ? inPaper! : inPaper ? [...test.questionIds.filter((id) => inPaper.includes(id)), ...inPaper.filter((id) => !test.questionIds.includes(id))] : test.questionIds;
+  const perQuestion = ids
     .map((id) => byId.get(id))
     .filter((q): q is Question => !!q)
     .map((question) => {
@@ -17,11 +20,13 @@ export function computeResult(attempt: Attempt, test: Test, questions: Question[
       return { question, selected, outcome, marks };
     });
 
-  const correct = perQuestion.filter((p) => p.outcome === 'correct').length;
-  const incorrect = perQuestion.filter((p) => p.outcome === 'incorrect').length;
-  const unattempted = perQuestion.length - correct - incorrect;
-  const maxScore = perQuestion.length * test.marksPerQuestion;
-  const score = round(perQuestion.reduce((s, p) => s + p.marks, 0));
+  // The server's marks stand, whatever happened to the questions since.
+  const m = attempt.marks;
+  const correct = m?.correct ?? perQuestion.filter((p) => p.outcome === 'correct').length;
+  const incorrect = m?.incorrect ?? perQuestion.filter((p) => p.outcome === 'incorrect').length;
+  const unattempted = Math.max(0, (m ? (attempt.questionIds?.length ?? perQuestion.length) : perQuestion.length) - correct - incorrect);
+  const maxScore = m?.maxScore ?? perQuestion.length * test.marksPerQuestion;
+  const score = m?.score ?? round(perQuestion.reduce((s, p) => s + p.marks, 0));
   const percentage = maxScore ? Math.max(0, round((score / maxScore) * 100, 1)) : 0;
   const accuracy = correct + incorrect ? round((correct / (correct + incorrect)) * 100, 1) : 0;
   // Simulated percentile: a smooth curve on percentage. Real percentiles need all attempts server-side.

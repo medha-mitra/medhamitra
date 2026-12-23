@@ -8,7 +8,8 @@ import { TYPE_TITLES_TE } from '@/lib/question-types';
 import { clearExamSession, loadExamSession, saveExamSession, type ExamSession } from '@/lib/exam-session';
 import { ReportButton } from '@/features/study/study-actions';
 import { useT } from '@/lib/i18n';
-import { hasTelugu, langName, langNameEn, lastLanguage, otherLang, rememberLanguage } from '@/lib/lang';
+import { inLanguage, LANGS, langName, langNameEn, lastLanguage, otherLang, rememberLanguage } from '@/lib/lang';
+import { NotAvailable, pickLanguage } from '@/components/language-buttons';
 import { navigate } from '@/app/router';
 import { useCountdown, useQuery, useSession } from '@/hooks';
 import { lookup, resultService, testService } from '@/services';
@@ -47,45 +48,68 @@ export function ExamPage({ testId }: { testId: string }) {
   const { user } = useSession();
   const { data, loading } = useQuery(() => testService.getTest(testId), [testId]);
   // A test left unfinished (refresh, closed tab, lost connection) picks up where it stopped.
-  const [saved] = useState<ExamSession | null>(() => (user ? loadExamSession(user.id, testId) : null));
-  const [step, setStep] = useState<'language' | 'rules' | 'running'>(saved ? 'running' : 'language');
+  const [saved, setSaved] = useState<ExamSession | null>(() => (user ? loadExamSession(user.id, testId) : null));
+  const [step, setStep] = useState<'language' | 'rules'>('language');
   const [lang, setLang] = useState<Lang>(() => saved?.lang ?? (user ? lastLanguage(user.id, testId) : 'en'));
-  // Telugu category: Telugu only, so no language step (the test is always taken in Telugu).
-  const teluguOnly = lookup.teluguOnlyTest(data?.test.categoryId, data?.questions);
+  const [paper, setPaper] = useState<{ sittingId?: string; startMs: number; questions: Question[]; lang: Lang } | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [allowed] = useState(() => resultService.checkStart(user?.id ?? null, testId));
-  const started = step === 'running';
 
+  // Resume: ask the server for the same questions the student started with, even if they were edited since.
+  const resume = useCallback(async (s: ExamSession, fallback: Question[]) => {
+    setError(null);
+    try {
+      const questions = s.sittingId ? await resultService.resumeTest(s.sittingId) : fallback.filter((q) => inLanguage(q, s.lang));
+      if (questions?.length) return setPaper({ sittingId: s.sittingId, startMs: s.startMs, questions, lang: s.lang });
+      clearExamSession(user!.id, testId); setSaved(null);
+    } catch (e) { setError((e as Error).message); }
+  }, [user, testId]);
+  const ready = !!data;
+  useEffect(() => { if (ready && saved && !paper) void resume(saved, data!.questions); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const begin = async (l: Lang) => {
+    if (starting) return;
+    setStarting(true); setError(null);
+    try {
+      const p = await resultService.startTest(testId, l);
+      rememberLanguage(user!.id, testId, l);
+      setPaper({ ...p, lang: l });
+    } catch (e) { setError((e as Error).message); }
+    finally { setStarting(false); }
+  };
+
+  // Once the test is running, nothing that changes in the background touches it.
+  if (paper && data) return <ExamRunner test={data.test} questions={paper.questions} sittingId={paper.sittingId} startedMs={paper.startMs} userId={user!.id} lang={paper.lang} resume={saved} />;
   if (loading) return <div className="mx-auto max-w-2xl px-5 py-20"><Skeleton className="h-8 w-2/3" /><Skeleton className="mt-6 h-48 w-full" /></div>;
   if (!data) return <div className="mx-auto max-w-xl px-5 py-24"><EmptyState title="Test not found" action={<ButtonLink to="/explore">Explore tests</ButtonLink>} /></div>;
-  if (!allowed.ok && !started) {
+  if (saved) {
+    return error
+      ? <div className="mx-auto max-w-xl px-5 py-24"><EmptyState title="Couldn’t reopen your test" description={`${error} Your answers are saved in this browser.`} action={<Button onClick={() => void resume(saved, data.questions)}>Try again</Button>} /></div>
+      : <div className="mx-auto max-w-2xl px-5 py-20"><Skeleton className="h-8 w-2/3" /><Skeleton className="mt-6 h-48 w-full" /></div>;
+  }
+  if (!allowed.ok) {
     return (
       <div className="mx-auto max-w-xl px-5 py-24">
-        <EmptyState title={!allowed.ok && allowed.reason === 'login' ? 'Log in to take this test' : 'Buy this test to take it'}
-          description={!allowed.ok && allowed.reason === 'login' ? `Tests need a free account. New accounts get ${lookup.settings().trialDays} days with every test open.` : 'Your free trial has ended. Buy the test once for unlimited attempts.'}
+        <EmptyState title={allowed.reason === 'login' ? 'Log in to take this test' : 'Buy this test to take it'}
+          description={allowed.reason === 'login' ? `Tests need a free account. New accounts get ${lookup.settings().trialDays} days with every test open.` : 'Your free trial has ended. Buy the test once for unlimited attempts.'}
           action={<ButtonLink to={`/tests/${testId}`}>Back to test details</ButtonLink>} />
       </div>
     );
   }
-  if (teluguOnly && step !== 'running') {
-    return <ExamIntro test={data.test} count={data.questions.length} lang="te" onStart={() => { rememberLanguage(user!.id, testId, 'te'); setLang('te'); setStep('running'); }} />;
-  }
+  const counts = lookup.langCounts(data.test);
+  const chosen = pickLanguage(lang, counts);
   if (step === 'language') {
-    return <LanguageStep test={data.test} questions={data.questions} value={lang} onChange={setLang}
-      onContinue={() => { rememberLanguage(user!.id, testId, lang); setStep('rules'); }} />;
+    return <LanguageStep test={data.test} counts={counts} total={data.test.questionIds.length} value={chosen} onChange={setLang} onContinue={() => { setLang(chosen); setStep('rules'); }} />;
   }
-  if (step === 'rules') return <ExamIntro test={data.test} count={data.questions.length} lang={lang} onChangeLang={() => setStep('language')} onStart={() => setStep('running')} />;
-  return <ExamRunner test={data.test} questions={data.questions} userId={user!.id} lang={teluguOnly ? 'te' : lang} resume={saved} teluguOnly={teluguOnly} />;
+  return <ExamIntro test={data.test} count={counts[chosen]} lang={chosen} starting={starting} error={error} onChangeLang={() => setStep('language')} onStart={() => void begin(chosen)} />;
 }
 
 /** Step 1: choose the test language. Defaults to the language last used for this test. */
-function LanguageStep({ test, questions, value, onChange, onContinue }: {
-  test: Test; questions: Question[]; value: Lang; onChange: (l: Lang) => void; onContinue: () => void;
+function LanguageStep({ test, counts, total, value, onChange, onContinue }: {
+  test: Test; counts: Record<Lang, number>; total: number; value: Lang; onChange: (l: Lang) => void; onContinue: () => void;
 }) {
-  const teCount = questions.filter(hasTelugu).length;
-  const options: { l: Lang; note: string }[] = [
-    { l: 'en', note: `All ${questions.length} questions` },
-    { l: 'te', note: teCount === questions.length ? `All ${questions.length} questions` : teCount === 0 ? 'Not added for this test yet. Questions will show in English.' : `${teCount} of ${questions.length} questions. The rest show in English.` },
-  ];
+  const note = (l: Lang) => (!counts[l] ? `This test has no ${langNameEn[l]} questions yet.` : counts[l] === total ? `All ${total} questions` : `${counts[l]} of ${total} questions are in ${langNameEn[l]}. You get those ${counts[l]}.`);
   return (
     <div className="art-page min-h-screen">
       <header className="flex h-16 items-center justify-between border-b border-line px-5 sm:px-8">
@@ -97,32 +121,33 @@ function LanguageStep({ test, questions, value, onChange, onContinue }: {
         <h1 className="mt-2 flex items-center gap-3 font-display text-[30px] font-semibold leading-tight tracking-[-0.015em] sm:text-[36px]">
           <LuLanguages className="h-8 w-8 shrink-0 text-pen" />Choose your test language
         </h1>
-        <p className="mt-3 text-[15px] leading-relaxed text-ink-2">You’ll answer in this language. During the test you can glance at a question in the other language to understand it.</p>
+        <p className="mt-3 text-[15px] leading-relaxed text-ink-2">Every question and option will be in this language. Where a question exists in both, you can glance at the other one during the test.</p>
         <div role="radiogroup" aria-label="Test language" className="mt-8 grid gap-3 sm:grid-cols-2">
-          {options.map(({ l, note }) => {
-            const on = value === l;
+          {LANGS.map((l) => {
+            const off = !counts[l];
+            const on = value === l && !off;
             return (
-              <button key={l} role="radio" aria-checked={on} onClick={() => onChange(l)}
-                className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-4 text-left transition-colors', on ? 'border-pen shadow-card' : 'border-line hover:border-line-strong')}>
+              <button key={l} role="radio" aria-checked={on} disabled={off} onClick={() => onChange(l)}
+                className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-4 text-left transition-colors', off ? 'cursor-not-allowed border-dashed border-line-strong bg-sunken' : on ? 'border-pen shadow-card' : 'border-line hover:border-line-strong')}>
                 <span className={cn('mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2', on ? 'border-pen bg-pen text-white' : 'border-ink-4')}>
                   {on && <LuCheck className="h-3 w-3" />}
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-[19px] font-bold text-ink" lang={l}>{langName[l]}</span>
+                  <span className={cn('flex flex-wrap items-center gap-2 text-[19px] font-bold', off ? 'text-ink-3' : 'text-ink')}><span lang={l}>{langName[l]}</span>{off && <NotAvailable />}</span>
                   {l === 'te' && <span className="block text-[13px] text-ink-3">Telugu</span>}
-                  <span className="mt-1.5 block text-[13px] leading-snug text-ink-3">{note}</span>
+                  <span className="mt-1.5 block text-[13px] leading-snug text-ink-3">{note(l)}</span>
                 </span>
               </button>
             );
           })}
         </div>
-        <Button size="lg" className="mt-10 w-full sm:w-auto" onClick={onContinue} iconRight={<LuChevronRight className="h-4 w-4" />}>Continue to instructions</Button>
+        <Button size="lg" className="mt-10 w-full sm:w-auto" disabled={!counts[value]} onClick={onContinue} iconRight={<LuChevronRight className="h-4 w-4" />}>Continue to instructions</Button>
       </main>
     </div>
   );
 }
 
-function ExamIntro({ test, count, lang, onChangeLang, onStart }: { test: Test; count: number; lang: Lang; onChangeLang?: () => void; onStart: () => void }) {
+function ExamIntro({ test, count, lang, starting, error, onChangeLang, onStart }: { test: Test; count: number; lang: Lang; starting: boolean; error: string | null; onChangeLang: () => void; onStart: () => void }) {
   return (
     <div className="art-page min-h-screen">
       <header className="flex h-16 items-center justify-between border-b border-line px-5 sm:px-8">
@@ -134,8 +159,7 @@ function ExamIntro({ test, count, lang, onChangeLang, onStart }: { test: Test; c
         <h1 className="mt-2 font-display text-[30px] font-semibold leading-tight tracking-[-0.015em] sm:text-[38px]">{test.title}</h1>
         <p className="mt-3 flex flex-wrap items-center gap-2 text-[14px] text-ink-2">
           <LuLanguages className="h-4 w-4 text-ink-4" />Test language: <span className="font-semibold text-ink">{langNameEn[lang]}</span>
-          {onChangeLang ? <button onClick={onChangeLang} className="rounded font-medium text-pen hover:underline">Change</button>
-            : <span className="text-ink-3">(this test is in Telugu only)</span>}
+          <button onClick={onChangeLang} className="rounded font-medium text-pen hover:underline">Change</button>
         </p>
         <dl className="mt-8 grid grid-cols-3 border-l border-t border-line">
           {[[LuListChecks, 'Questions', count], [LuClock, 'Time', `${testMinutes(test)} min`], [LuAward, 'Marks', count * test.marksPerQuestion]].map(([I, l, v]) => {
@@ -153,13 +177,14 @@ function ExamIntro({ test, count, lang, onChangeLang, onStart }: { test: Test; c
           <li className="flex gap-3 text-[15px] leading-relaxed text-ink-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-ink-4" />On a keyboard, press A to D to choose an option and the arrow keys to move between questions.</li>
         </ul>
         <p className="mt-6 flex items-center gap-2 rounded-lg bg-ok-50 px-3.5 py-2.5 text-sm text-ok"><LuCheck className="h-4 w-4" />No negative marking. A wrong answer scores zero, so attempt every question.</p>
-        <Button size="lg" className="mt-10 w-full sm:w-auto" onClick={onStart}>Begin test, start the {testMinutes(test)}-minute timer</Button>
+        {error && <p role="alert" className="mt-6 rounded-lg bg-wrong-50 px-3.5 py-2.5 text-sm text-wrong">The test couldn’t start. {error}</p>}
+        <Button size="lg" className="mt-10 w-full sm:w-auto" loading={starting} onClick={onStart}>Begin test, start the {testMinutes(test)}-minute timer</Button>
       </main>
     </div>
   );
 }
 
-function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false }: { test: Test; questions: Question[]; userId: string; lang: Lang; resume: ExamSession | null; teluguOnly?: boolean }) {
+function ExamRunner({ test, questions, sittingId, startedMs, userId, lang, resume }: { test: Test; questions: Question[]; sittingId?: string; startedMs: number; userId: string; lang: Lang; resume: ExamSession | null }) {
   const toast = useToast();
   const t = useT();
   const [index, setIndex] = useState(() => Math.min(resume?.index ?? 0, questions.length - 1));
@@ -174,7 +199,7 @@ function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false 
   const [confirm, setConfirm] = useState(false);
   const [exit, setExit] = useState(false);
   const [submitting, setSubmitting] = useState<null | 'manual' | 'auto'>(null);
-  const startMs = useRef(resume?.startMs ?? Date.now());
+  const startMs = useRef(startedMs);
   const startedAt = useRef(new Date(startMs.current).toISOString());
   // The clock never pauses: time left is always counted from the original start.
   const [remaining] = useState(() => Math.max(0, Math.round(testMinutes(test) * 60 - (Date.now() - startMs.current) / 1000)));
@@ -183,8 +208,8 @@ function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false 
     if (resume) toast({ tone: 'info', title: 'Test resumed', description: 'Your answers were saved. The timer kept running while you were away.' });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    saveExamSession(userId, test.id, { startMs: startMs.current, answers, marked: [...marked], visited: [...visited], index, lang });
-  }, [answers, marked, visited, index, lang, userId, test.id]);
+    saveExamSession(userId, test.id, { startMs: startMs.current, answers, marked: [...marked], visited: [...visited], index, lang, sittingId });
+  }, [answers, marked, visited, index, lang, userId, test.id, sittingId]);
 
   const submit = useCallback(async (auto: boolean) => {
     setConfirm(false);
@@ -192,15 +217,15 @@ function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false 
     try {
       const attempt = await resultService.submitAttempt({
         userId, testId: test.id, startedAt: startedAt.current, answers, marked: [...marked],
-        timeTakenSec: Math.min(testMinutes(test) * 60, Math.round((Date.now() - startMs.current) / 1000)), autoSubmitted: auto, language: lang,
+        timeTakenSec: Math.min(testMinutes(test) * 60, Math.round((Date.now() - startMs.current) / 1000)), autoSubmitted: auto, language: lang, sittingId, paper: questions,
       });
       clearExamSession(userId, test.id);
       navigate(`/results/${attempt.id}`, { replace: true });
-    } catch {
+    } catch (e) {
       setSubmitting(null);
-      toast({ tone: 'error', title: 'Submission failed', description: 'Your answers are still here. Try submitting again.' });
+      toast({ tone: 'error', title: 'Submission failed', description: `${(e as Error).message} Your answers are still here. Try submitting again.` });
     }
-  }, [answers, marked, test, userId, toast, lang]);
+  }, [answers, marked, test, userId, toast, lang, sittingId, questions]);
 
   const left = useCountdown(remaining, () => submit(true), !submitting);
   const q = questions[index];
@@ -250,9 +275,8 @@ function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false 
 
   const low = left <= 60;
   const other = otherLang(lang);
-  // English is always available; Telugu only where an admin has added it.
-  const otherAvailable = other === 'en' || hasTelugu(q);
-  const viewLang: Lang = peek && otherAvailable && !teluguOnly ? other : lang;
+  const otherAvailable = inLanguage(q, other);
+  const viewLang: Lang = peek && otherAvailable ? other : lang;
   const isMarked = marked.has(q.id);
   const selected = answers[q.id] ?? [];
 
@@ -318,27 +342,21 @@ function ExamRunner({ test, questions, userId, lang, resume, teluguOnly = false 
           <div key={q.id} className={cn('exam-paper rounded-2xl border border-line/80 bg-surface p-4 shadow-card sm:p-7 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:p-0', dir === 1 ? 'animate-slide-left' : 'animate-slide-right')}>
             <div className="mb-5 flex flex-wrap items-center gap-2.5 text-[13px] lg:mb-0 lg:border-b lg:border-line/70 lg:px-12 lg:py-4">
               <span className="rounded-full bg-brand px-3 py-1 text-[12.5px] font-bold text-white shadow-[0_4px_12px_-4px_rgb(81_53_217/0.6)]">Question {index + 1}</span><span className="font-semibold text-ink-3">of {questions.length}</span>
-              <Badge tone="neutral" className="ml-1">{teluguOnly ? TYPE_TITLES_TE[q.type] : questionTypeLabel[q.type]}</Badge>
+              <Badge tone="neutral" className="ml-1">{lang === 'te' ? TYPE_TITLES_TE[q.type] : questionTypeLabel[q.type]}</Badge>
               <span className="ml-auto flex gap-1.5 text-[12px] font-bold"><span className="rounded-md bg-ok-50 px-1.5 py-0.5 text-ok">+{test.marksPerQuestion}</span></span>
             </div>
             <div className="exam-type lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:px-12 lg:py-10 scrollbar-thin">
             {/* The question starts at the top, in a comfortable reading width; long ones scroll. */}
             <div className="lg:w-full lg:max-w-[960px]">
-            {/* No "Quick view in English" for Telugu-only tests: there is no other language. */}
-            {!teluguOnly && <div className="mb-4 flex flex-wrap items-center gap-2">
-              <button onClick={() => setPeek((p) => !p)} aria-pressed={peek}
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <button onClick={() => setPeek((p) => !p)} aria-pressed={peek && otherAvailable} disabled={!otherAvailable}
                 className={cn('inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[13px] font-semibold transition-colors',
-                  peek ? 'border-pen bg-pen text-white' : 'border-line bg-surface text-ink-2 hover:border-pen/50 hover:text-pen')}>
-                <LuEye className="h-4 w-4" />{peek ? `Back to ${langNameEn[lang]}` : <>Quick view in <span lang={other}>{langName[other]}</span></>}
+                  !otherAvailable ? 'cursor-not-allowed border-dashed border-line-strong bg-sunken text-ink-4' : peek ? 'border-pen bg-pen text-white' : 'border-line bg-surface text-ink-2 hover:border-pen/50 hover:text-pen')}>
+                <LuEye className="h-4 w-4" />{peek && otherAvailable ? `Back to ${langNameEn[lang]}` : <>Quick view in <span lang={other}>{langName[other]}</span></>}
+                {!otherAvailable && <NotAvailable />}
               </button>
-              {peek && (
-                <p role="status" className="text-[13px] text-ink-3">
-                  {otherAvailable
-                    ? <>For reading only. You answer in {langNameEn[lang]}.</>
-                    : <>Telugu isn’t available for this question yet.</>}
-                </p>
-              )}
-            </div>}
+              {peek && otherAvailable && <p role="status" className="text-[13px] text-ink-3">For reading only. You answer in {langNameEn[lang]}.</p>}
+            </div>
             <QuestionStem question={q} lang={viewLang} />
             <div className="mt-6"><OptionList question={q} selected={selected} onToggle={toggle} lang={viewLang} readOnly={peek && otherAvailable} /></div>
             </div>

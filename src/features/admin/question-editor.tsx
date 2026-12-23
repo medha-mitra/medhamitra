@@ -1,28 +1,25 @@
-import { useRef, useState } from 'react';
-import { LuPlus, LuTrash2, LuEye, LuPencil, LuLanguages, LuCheck, LuLayers, LuCrown, LuCalendarDays, LuCircleDot, LuSmile } from 'react-icons/lu';
+import { useRef, useState, type ReactNode } from 'react';
+import { LuPlus, LuTrash2, LuEye, LuPencil, LuLanguages, LuLayers, LuCrown } from 'react-icons/lu';
 import { GENERAL, type Lang, type Level, type Question, type QuestionType, type QuizPool, type TeluguText } from '@/types';
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
-import { isTeluguScript } from '@/lib/lang';
+import { hasTelugu, inLanguage, isTeluguScript, langCounts } from '@/lib/lang';
+import { LanguageButtons } from '@/components/language-buttons';
 import { questionKey } from '@/lib/duplicates';
 import { AR_OPTIONS, fixedOptionsFor } from '@/lib/question-types';
 import { LEVELS, levelName } from '@/lib/sections';
 import { subcategoryOptions } from './tag-pickers';
 import { lookup, testService } from '@/services';
 import { cn, inr, OPTION_LETTERS } from '@/lib/utils';
-import { Button, Field, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
+import { Button, Checkbox, Field, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
 import { OptionList, QuestionStem, questionTypeLabel } from '@/features/examination/question-view';
 import { ImageUpload } from './shared';
+import { POOL_NAMES, POOLS } from './question-details';
 
 export type QuestionDraft = Omit<Question, 'id' | 'createdAt' | 'published'> & { id?: string; published?: Question['published'] };
 
-/** Where a NEW question goes: the same choices as Upload papers. */
-export type QuestionTarget = 'category' | 'premium' | QuizPool;
+/** Where a NEW question goes besides the question bank. Quizzes are ticked separately, in any combination. */
+export type QuestionTarget = 'category' | 'premium';
 type QuestionLanguage = 'en' | 'bi' | 'te';
-const QUIZ_TARGETS: QuizPool[] = ['today', 'quiz', 'kids'];
-const isQuiz = (t: QuestionTarget): t is QuizPool => (QUIZ_TARGETS as string[]).includes(t);
-/** Quizzes show only plain one-answer questions (the same rule the quiz pages use). */
-const QUIZ_TYPES: QuestionType[] = ['single', 'truefalse'];
-
 const AR = AR_OPTIONS;
 
 /**
@@ -33,6 +30,13 @@ function withFixedLanguage(d: QuestionDraft, telugu = lookup.teluguOnly(d.catego
   const fixed = fixedOptionsFor(d.type, telugu ? 'te' : 'en');
   if (!fixed || d.options.length !== fixed.length || d.options.every((o, i) => o.text === fixed[i])) return d;
   return { ...d, options: d.options.map((o, i) => ({ ...o, text: fixed[i] })) };
+}
+
+/** True/False and Assertion options have fixed Telugu wording too: fill it in where it is missing. */
+function withFixedTelugu(d: QuestionDraft): QuestionDraft {
+  const fixed = fixedOptionsFor(d.type, 'te');
+  if (!d.te || !fixed) return d;
+  return { ...d, te: { ...d.te, options: d.options.map((_, i) => d.te!.options[i]?.trim() || fixed[i] || '') } };
 }
 
 export function blankQuestion(categoryId = lookup.mixedCategoryId()): QuestionDraft {
@@ -71,17 +75,8 @@ function fromAnswerOnly(q: QuestionDraft): QuestionDraft {
     te: q.te ? { ...q.te, options: [q.te.options[0] ?? '', '', '', ''] } : q.te };
 }
 
-/**
- * Quiz questions are question and answer only: new and uploaded ones have one option (the answer);
- * older quiz questions that are in no test keep their other options saved, unseen and unchanged.
- * Returns the index of the answer option, or -1 for a question edited with all its options.
- */
-export function quizAnswerAt(q: Pick<QuestionDraft, 'id' | 'options' | 'correct' | 'quizPools' | 'type'>): number {
-  if (q.options.length === 1) return 0;
-  const usedInTests = !!q.id && lookup.allTests().some((t) => t.questionIds.includes(q.id!));
-  if (!q.id || !q.quizPools?.length || usedInTests || q.type === 'multiple') return -1;
-  return Math.max(0, q.options.findIndex((o) => q.correct.includes(o.id)));
-}
+/** "Question and answer" questions have one option, the answer. Returns its index, or -1 for any other question. */
+export const quizAnswerAt = (q: Pick<QuestionDraft, 'options'>): number => (q.options.length === 1 ? 0 : -1);
 
 /** answerAt: the option that is the answer, for quiz questions edited as question and answer (-1 otherwise). */
 function validate(q: QuestionDraft, answerAt = q.options.length === 1 ? 0 : -1) {
@@ -98,29 +93,29 @@ function validate(q: QuestionDraft, answerAt = q.options.length === 1 ? 0 : -1) 
   if (q.type === 'assertion' && (!(q.assertion ?? '').trim() || !(q.reason ?? '').trim())) e.assertion = 'Fill in both the assertion and the reason.';
   if (q.options.some((o) => !o.text.trim())) e.options = 'Every option needs text. Remove options you don’t need.';
   if (q.correct.length === 0) e.correct = q.type === 'multiple' ? 'Mark at least one correct option.' : 'Mark the correct option.';
-  if (q.te?.text.trim() && q.te.options.slice(0, q.options.length).some((o) => !o.trim())) e.te = 'Add Telugu for every option, or clear the Telugu question to leave this question English only.';
+  const texts = q.options.map((o) => o.text.trim().toLowerCase());
+  if (!e.options && new Set(texts).size !== texts.length) e.options = 'Two options are the same. Make each option different.';
+  if (q.type === 'match' && !(q.matchPairs ?? []).some((m) => m.left.trim() && m.right.trim())) e.match = 'Fill in the two lists.';
+  if (hasTelugu(q as Question) && !inLanguage(q, 'te')) e.te = `Finish the Telugu version (every option${q.type === 'passage' ? ' and the passage' : q.type === 'assertion' ? ', the assertion and the reason' : q.type === 'match' ? ' and both lists' : ''}), or clear the Telugu question to leave this question English only.`;
   return e;
 }
 
-export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'category' }: {
-  initial: QuestionDraft; onClose: () => void; onSaved?: (q: Question) => void; initialTarget?: QuestionTarget;
+export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest = false }: {
+  initial: QuestionDraft; onClose: () => void; onSaved?: (q: Question) => void;
+  /** Heading and a line under it, when opened from a report or a test preview. */
+  title?: string; note?: ReactNode;
+  /** Opened from a test, which adds the new question itself. */
+  inTest?: boolean;
 }) {
   const toast = useToast();
   const isNew = !initial.id;
   const examCats = lookup.categories();
-  // A new question starts where it is going (category, Premium mock or one of the quizzes).
   const placed = (d: QuestionDraft, t: QuestionTarget): QuestionDraft => {
-    let next = { ...d };
-    if (t === 'kids') next = { ...next, categoryId: KIDS_CATEGORY_ID, subject: next.categoryId === KIDS_CATEGORY_ID ? next.subject : GENERAL };
-    else if (t === 'premium') next = { ...next, categoryId: lookup.mixedCategoryId(), subject: next.categoryId === lookup.mixedCategoryId() ? next.subject : GENERAL };
-    // Today's quiz has no categories, topics or levels for students: these questions are filed as Mixed Bag, General.
-    else if (t === 'today') next = { ...next, categoryId: lookup.mixedCategoryId(), subject: GENERAL, difficulty: 'general' };
-    else if (!examCats.some((c) => c.id === next.categoryId)) next = { ...next, categoryId: examCats[0]?.id ?? '', subject: GENERAL };
-    // Quizzes: question and answer only. Leaving a quiz brings the four options back.
-    // True or false questions stay true or false.
-    return isQuiz(t) ? (next.type === 'truefalse' ? next : toAnswerOnly(next)) : fromAnswerOnly(next);
+    // Premium mocks are filed under Mixed Bag, like uploaded premium papers. A test needs options to choose from.
+    const mixed = lookup.mixedCategoryId();
+    return t === 'premium' ? fromAnswerOnly({ ...d, categoryId: mixed, subject: d.categoryId === mixed ? d.subject : GENERAL }) : d;
   };
-  const [target, setTargetState] = useState<QuestionTarget>(initialTarget);
+  const [target, setTargetState] = useState<QuestionTarget>('category');
   /**
    * The question's language: English only, English + Telugu (a Telugu version students can switch to),
    * or Telugu only (written in Telugu, no English). The Telugu category is always Telugu only.
@@ -130,7 +125,7 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
       : initial.te?.text?.trim() ? 'bi' : 'en');
   const langRef = useRef(langChoice);
   const teluguNow = (d: QuestionDraft) => lookup.teluguOnly(d.categoryId) || langRef.current === 'te';
-  const [q, setQRaw] = useState<QuestionDraft>(() => { const d = isNew ? placed(initial, initialTarget) : initial; return withFixedLanguage(d, teluguNow(d)); });
+  const [q, setQRaw] = useState<QuestionDraft>(() => { return withFixedLanguage(initial, teluguNow(initial)); });
   // Every change goes through withFixedLanguage: True/False and Assertion options follow the question's language.
   const setQ = (u: QuestionDraft | ((d: QuestionDraft) => QuestionDraft)) => setQRaw((prev) => { const d = typeof u === 'function' ? u(prev) : u; return withFixedLanguage(d, teluguNow(d)); });
   const setLangChoice = (l: QuestionLanguage) => {
@@ -148,13 +143,13 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
   const tests = lookup.allTests();
   const categoryTests = tests.filter((t) => t.kind !== 'premium' && t.categoryId === q.categoryId);
   const premiumMocks = tests.filter((t) => t.kind === 'premium');
-  const typeChoices = (Object.keys(questionTypeLabel) as QuestionType[]).filter((t) => !isNew || !isQuiz(target) || QUIZ_TYPES.includes(t));
+  const typeChoices = Object.keys(questionTypeLabel) as QuestionType[];
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [previewLang, setPreviewLang] = useState<Lang>('en');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const cats = lookup.allCategories();
-  const te: TeluguText = q.te ?? { text: '', options: q.options.map(() => '') };
+  const te: TeluguText = withFixedTelugu({ ...q, te: q.te ?? { text: '', options: q.options.map(() => '') } }).te!;
   // Telugu only (the Telugu category, or chosen): the question itself is written in Telugu; no separate translation.
   const teluguOnly = lookup.teluguOnly(q.categoryId) || langChoice === 'te';
   const setTe = (p: Partial<TeluguText>) => set({ te: { ...te, ...p } });
@@ -175,7 +170,13 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
   const toggleCorrect = (id: string) => set({ correct: q.type === 'multiple' ? (q.correct.includes(id) ? q.correct.filter((x) => x !== id) : [...q.correct, id]) : [id] });
 
   const save = async () => {
-    const e = validate(teluguOnly ? { ...q, te: undefined } : q, answerAt);
+    if (saving) return;
+    const final = withFixedTelugu({ ...q, te: !teluguOnly && langChoice === 'bi' && q.te?.text.trim() ? { ...q.te, options: q.options.map((_, i) => q.te!.options[i] ?? '') } : undefined });
+    const e = validate(final, answerAt);
+    if (!lookup.category(q.categoryId)) e.category = 'Choose a category.';
+    else if (!subcategoryOptions(q.categoryId).includes(q.subject)) e.subject = 'That subcategory isn’t in this category. Choose another.';
+    if (!teluguOnly && isTeluguScript(q.text)) e.text = 'This question is written in Telugu. Choose “Telugu only”, or write the English question here.';
+    if (answerOnly && isNew && (testId || target === 'premium')) e.correct = 'A test needs options to choose from. Pick another question type, or leave it out of the test.';
     if (teluguOnly && q.text.trim() && !isTeluguScript(q.text)) e.text = 'Telugu only: write the question in Telugu.';
     // The same question (text, options and answer) can't be added twice.
     if (q.text.trim() && lookup.questions().some((x) => x.id !== q.id && questionKey(x) === questionKey(q))) e.text = 'This question is already in the question bank, with the same options and answer.';
@@ -184,12 +185,8 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
     if (Object.keys(e).length) { setView('edit'); return; }
     setSaving(true);
     try {
-      // An empty Telugu block means "English only".
-      const base = { ...q, te: !teluguOnly && langChoice === 'bi' && q.te?.text.trim() ? { ...q.te, options: q.te.options.slice(0, q.options.length) } : undefined };
-      // Quiz questions are shown straight away under their topic, as uploaded quiz questions are.
-      const input = isNew && isQuiz(target)
-        ? { ...base, quizPools: [target], published: { subject: base.subject, difficulty: base.difficulty } }
-        : base;
+      // Questions that go straight into a quiz are shown there under their topic at once.
+      const input = isNew && q.quizPools?.length ? { ...final, published: { subject: final.subject, difficulty: final.difficulty } } : final;
       const saved = await testService.saveQuestion(input);
       let where = '';
       if (isNew && target === 'category' && testId) {
@@ -197,9 +194,9 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
       } else if (isNew && target === 'premium') {
         const t = testId ? await testService.addQuestionToTest(testId, saved.id) : await testService.createPremiumMock(mockName, saved.id);
         where = testId ? ` and added to ${t.title}` : ` in a new draft Premium mock, ${t.title}`;
-      } else if (isNew && isQuiz(target)) {
-        where = ` and added to ${({ today: 'Today’s quiz', quiz: 'the Quiz', kids: 'the Kids quiz' })[target]}`;
       }
+      const pools = POOLS.filter((p) => q.quizPools?.includes(p)).map((p) => POOL_NAMES[p]);
+      if (isNew && pools.length) where += `${where ? ', and' : ' and'} added to ${pools.join(', ')}`;
       toast({ tone: 'success', title: q.id ? 'Question saved' : `Question created${where}` });
       onSaved?.(saved);
       onClose();
@@ -210,56 +207,56 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
     }
   };
 
+  const previewQ = { ...withFixedTelugu({ ...q, te: teluguOnly || langChoice !== 'bi' ? undefined : q.te }), published: q.published ?? { subject: GENERAL, difficulty: 'general' as const }, id: 'preview', createdAt: '' };
+  const togglePool = (p: QuizPool, on: boolean) => set({ quizPools: on ? [...(q.quizPools ?? []), p] : (q.quizPools ?? []).filter((x) => x !== p) });
+
   return (
-    <Modal open onClose={onClose} size="xl" title={q.id ? 'Edit question' : 'New question'}
+    <Modal open onClose={onClose} size="xl" title={title ?? (q.id ? 'Edit question' : 'New question')}
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={saving} onClick={save}>{q.id ? 'Save question' : 'Create question'}</Button></>}>
+      {note && <div className="mb-4">{note}</div>}
       <Tabs className="mb-5 w-fit" value={view} onChange={setView} size="sm" items={[{ value: 'edit', label: <><LuPencil className="h-3.5 w-3.5" />Edit</> }, { value: 'preview', label: <><LuEye className="h-3.5 w-3.5" />Preview</> }]} />
       {view === 'preview' ? (
         <div className="rounded-xl border border-line p-4 sm:p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-[13px] text-ink-3">As students see it after submitting, with the correct answer shown.</p>
-            <Tabs size="sm" value={previewLang} onChange={setPreviewLang} aria-label="Preview language" items={[{ value: 'en', label: 'English' }, { value: 'te', label: 'తెలుగు' }]} />
+            <LanguageButtons value={previewLang} onChange={setPreviewLang} counts={langCounts([previewQ])} label="Preview language" />
           </div>
-          <QuestionStem question={{ ...q, published: q.published ?? { subject: GENERAL, difficulty: 'general' }, id: 'preview', createdAt: '' }} lang={previewLang} />
+          <QuestionStem question={previewQ} lang={previewLang} />
           {answerOnly ? (
             <p className="mt-5 rounded-xl border-2 border-ok bg-ok-50 px-4 py-5 text-center">
               <span className="block text-[12.5px] font-bold text-ok">Answer</span>
               <span className="mt-1 block font-display text-[28px] font-bold text-ink" lang={previewLang}>{(previewLang === 'te' && q.te?.options[answerAt]?.trim()) || q.options[answerAt]?.text}</span>
             </p>
-          ) : <div className="mt-5"><OptionList question={{ ...q, published: q.published ?? { subject: GENERAL, difficulty: 'general' }, id: 'preview', createdAt: '' }} selected={[]} mode="preview" lang={previewLang} /></div>}
+          ) : <div className="mt-5"><OptionList question={previewQ} selected={[]} mode="preview" lang={previewLang} /></div>}
           {q.explanation && <p className="mt-5 rounded-lg bg-marker-50 p-4 text-[14.5px] leading-relaxed text-ink-2"><span className="font-semibold">Explanation (hidden from students for now). </span>{q.explanation}</p>}
         </div>
       ) : (
         <div className="grid gap-5">
-          {isNew && (
-            <div role="radiogroup" aria-label="Add this question to" className="space-y-3">
+          {isNew && !inTest && (
+            <div role="radiogroup" aria-label="Add this question to" className="grid gap-2.5 sm:grid-cols-2">
               {([
-                ['Tests', [
-                  ['category', 'Category tests', 'Into the question bank, and into a test if you pick one.', <LuLayers key="i" className="h-5 w-5" />],
-                  ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'Into a Premium mock, or start a new one.', <LuCrown key="i" className="h-5 w-5" />],
-                ]],
-                ['Quizzes', [
-                  ['today', 'Today’s quiz', 'Into the daily pool.', <LuCalendarDays key="i" className="h-5 w-5" />],
-                  ['quiz', 'Quiz', 'The cricket-ball quiz.', <LuCircleDot key="i" className="h-5 w-5" />],
-                  ['kids', 'Kids quiz', 'The beach-ball quiz, under a Kids topic.', <LuSmile key="i" className="h-5 w-5" />],
-                ]],
-              ] as const).map(([group, items]) => (
-                <div key={group}>
-                  <p className="mb-1.5 text-[12.5px] font-bold text-ink-3">{group}</p>
-                  <div className={cn('grid gap-2.5', items.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
-                    {items.map(([val, label, text, icon]) => (
-                      <button key={val} type="button" role="radio" aria-checked={target === val} onClick={() => setTarget(val)}
-                        className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-3 text-left transition-colors', target === val ? (val === 'premium' ? 'border-marker' : 'border-pen') : 'border-line hover:border-line-strong')}>
-                        <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', val === 'premium' ? 'bg-marker-50 text-marker-ink' : 'bg-pen-50 text-pen')}>{icon}</span>
-                        <span><span className="block text-[14px] font-bold text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] text-ink-3">{text}</span></span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                ['category', 'Question bank', 'Under a category, and into a test if you pick one.', <LuLayers key="i" className="h-5 w-5" />],
+                ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'Into a Premium mock, or start a new one.', <LuCrown key="i" className="h-5 w-5" />],
+              ] as const).map(([val, label, text, icon]) => (
+                <button key={val} type="button" role="radio" aria-checked={target === val} onClick={() => setTarget(val)}
+                  className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-3 text-left transition-colors', target === val ? (val === 'premium' ? 'border-marker' : 'border-pen') : 'border-line hover:border-line-strong')}>
+                  <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', val === 'premium' ? 'bg-marker-50 text-marker-ink' : 'bg-pen-50 text-pen')}>{icon}</span>
+                  <span><span className="block text-[14px] font-bold text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] text-ink-3">{text}</span></span>
+                </button>
               ))}
             </div>
           )}
-          {isNew && target === 'category' && (
+          <fieldset className="rounded-xl border border-line p-4">
+            <legend className="px-1 text-[13px] font-medium text-ink-2">Quizzes and access</legend>
+            <p className="mb-3 text-[13px] text-ink-3">Tick any quizzes, or none. The question is saved once, however many you tick.</p>
+            <div className="flex flex-wrap gap-x-6 gap-y-3">
+              {POOLS.map((p) => <Checkbox key={p} checked={!!q.quizPools?.includes(p)} onChange={(on) => togglePool(p, on)} label={<span className="font-semibold text-ink">{POOL_NAMES[p]}</span>} />)}
+              <Checkbox checked={!!q.premium} onChange={(premium) => set({ premium })} label={<span className="inline-flex items-center gap-1 font-semibold text-ink"><LuCrown className="h-4 w-4 text-marker-ink" />Premium</span>} />
+            </div>
+            {q.quizPools?.includes('today') && <p className="mt-3 text-[13px] text-ink-3">Today’s Quiz shows new questions first on the day you add them, then keeps them in the daily mix. A signed-in student never gets the same one twice.</p>}
+            {q.premium && <p className="mt-3 text-[13px] text-ink-3">Premium: in quizzes, only students in their free trial, students who have bought a test and lifetime logins see it. In a test, the test’s own price decides.</p>}
+          </fieldset>
+          {isNew && !inTest && target === 'category' && (
             <Field label="Also add to a test" optional hint="Leave it in the question bank only, or add it to the end of a test in this category.">{(p) => (
               <Select {...p} value={testId} onChange={(e) => setTestId(e.target.value)}>
                 <option value="">Question bank only</option>
@@ -277,9 +274,6 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
               )}</Field>
               {!testId && <Field label="Name of the new Premium mock" error={errors.mock}>{(p) => <Input {...p} value={mockName} onChange={(e) => setMockName(e.target.value)} placeholder="e.g. Group 2 Full Mock 1" />}</Field>}
             </div>
-          )}
-          {isNew && isQuiz(target) && (
-            <p className="-mt-1 text-[13px] text-ink-3">Quizzes show the question, then its answer. Write just the answer: no options are needed{target === 'today' ? '. Signed-in students never get the same question twice, and type their answer' : ''}.</p>
           )}
           <div role="radiogroup" aria-label="Question language">
             <p className="mb-1.5 text-[12.5px] font-bold text-ink-3">Language</p>
@@ -303,38 +297,30 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {(isNew && isQuiz(target)) || answerOnly ? (
-              // Quizzes: question and answer (just the answer, no options), or true or false.
-              <Field label="Question type">{(p) => (
-                <Select {...p} value={q.type === 'truefalse' ? 'truefalse' : 'qa'} disabled={!isNew && q.options.length > 1 && q.type !== 'truefalse'}
-                  onChange={(e) => setQ(e.target.value === 'truefalse' ? { ...reshape(q, 'truefalse'), correct: [], te: q.te ? { ...q.te, options: ['', ''] } : q.te } : toAnswerOnly({ ...q, type: 'single' }))}>
-                  <option value="qa">Question and answer</option>
-                  <option value="truefalse">True or false</option>
-                </Select>
-              )}</Field>
-            ) : (
-              <Field label="Question type">{(p) => (
-                <Select {...p} value={q.type} onChange={(e) => setQ(reshape(q, e.target.value as QuestionType))}>
-                  {typeChoices.map((t) => <option key={t} value={t}>{questionTypeLabel[t]}</option>)}
-                </Select>
-              )}</Field>
-            )}
-            {isNew && target === 'today' ? null : isNew && (target === 'kids' || target === 'premium') ? (
+            <Field label="Question type">{(p) => (
+              <Select {...p} value={answerOnly ? 'qa' : q.type} onChange={(e) => {
+                const v = e.target.value;
+                setQ(v === 'qa' ? toAnswerOnly({ ...q, type: 'single' }) : reshape(fromAnswerOnly(q), v as QuestionType));
+              }}>
+                {typeChoices.map((t) => <option key={t} value={t}>{questionTypeLabel[t]}</option>)}
+                <option value="qa">Question and answer (quizzes only)</option>
+              </Select>
+            )}</Field>
+            {isNew && target === 'premium' ? (
               <Field label="Category">{(p) => <Input {...p} value={lookup.category(q.categoryId)?.name ?? ''} disabled />}</Field>
             ) : (
-              <Field label="Category">{(p) => (
+              <Field label="Category" error={errors.category}>{(p) => (
                 <Select {...p} value={q.categoryId} onChange={(e) => {
                   const v = e.target.value;
                   if (lookup.teluguOnly(v)) { langRef.current = 'te'; setLangChoiceState('te'); }
                   else if (lookup.teluguOnly(q.categoryId)) { langRef.current = 'en'; setLangChoiceState('en'); }
                   set({ categoryId: v, subject: GENERAL }); setTestId('');
                 }}>
-                  {(isNew ? examCats : cats).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </Select>
               )}</Field>
             )}
-            {!(isNew && target === 'today') && <>
-            <Field label={q.categoryId === KIDS_CATEGORY_ID ? 'Kids quiz topic' : 'Subcategory'}>{(p) => (
+            <Field label={q.categoryId === KIDS_CATEGORY_ID ? 'Kids quiz topic' : 'Subcategory'} error={errors.subject}>{(p) => (
               <Select {...p} value={q.subject} onChange={(e) => set({ subject: e.target.value })}>
                 {subcategoryOptions(q.categoryId, q.subject).map((s) => <option key={s}>{s}</option>)}
               </Select>
@@ -344,7 +330,6 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
                 {LEVELS.map((l) => <option key={l} value={l}>{levelName[l]}</option>)}
               </Select>
             )}</Field>
-            </>}
           </div>
           {tagsChanged && q.id && (
             <p className="-mt-2 text-[13px] text-ink-3">Subcategory and level save as a draft. Students see them after you press Publish changes in the question bank.</p>
@@ -375,11 +360,12 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
                   <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2">
                     <Input value={m.left} aria-label={`List I row ${i + 1}`} onChange={(e) => set({ matchPairs: q.matchPairs!.map((x, j) => (j === i ? { ...x, left: e.target.value } : x)) })} />
                     <Input value={m.right} aria-label={`List II row ${i + 1}`} onChange={(e) => set({ matchPairs: q.matchPairs!.map((x, j) => (j === i ? { ...x, right: e.target.value } : x)) })} />
-                    <Button size="icon" variant="ghost" aria-label="Remove row" onClick={() => set({ matchPairs: q.matchPairs!.filter((_, j) => j !== i) })}><LuTrash2 className="h-4 w-4" /></Button>
+                    <Button size="icon" variant="ghost" aria-label="Remove row" onClick={() => set({ matchPairs: q.matchPairs!.filter((_, j) => j !== i), te: q.te?.matchPairs ? { ...q.te, matchPairs: q.te.matchPairs.filter((_, j) => j !== i) } : q.te })}><LuTrash2 className="h-4 w-4" /></Button>
                   </div>
                 ))}
                 <Button size="sm" variant="ghost" icon={<LuPlus className="h-4 w-4" />} onClick={() => set({ matchPairs: [...(q.matchPairs ?? []), { left: '', right: '' }] })}>Add row</Button>
               </div>
+              {errors.match && <p className="mt-1.5 text-[13px] text-wrong">{errors.match}</p>}
             </div>
           )}
           <div>
@@ -412,37 +398,18 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
                       onChange={(e) => set({ options: q.options.map((x) => (x.id === o.id ? { ...x, text: e.target.value } : x)) })} />
                     {!fixedOptions && (
                       <Button size="icon" variant="ghost" disabled={q.options.length <= 2} aria-label={`Remove option ${OPTION_LETTERS[i]}`}
-                        onClick={() => set({ options: q.options.filter((x) => x.id !== o.id).map((x, j) => ({ ...x, id: 'abcdef'[j] })), correct: [] })}><LuTrash2 className="h-4 w-4" /></Button>
+                        onClick={() => set({ options: q.options.filter((x) => x.id !== o.id), correct: q.correct.filter((c) => c !== o.id), te: q.te ? { ...q.te, options: q.te.options.filter((_, j) => j !== i) } : q.te })}><LuTrash2 className="h-4 w-4" /></Button>
                     )}
                   </div>
                 );
               })}
             </div>
             {!fixedOptions && q.options.length < 6 && (
-              <Button size="sm" variant="ghost" className="mt-2" icon={<LuPlus className="h-4 w-4" />} onClick={() => set({ options: [...q.options, { id: 'abcdef'[q.options.length], text: '' }] })}>Add option</Button>
+              <Button size="sm" variant="ghost" className="mt-2" icon={<LuPlus className="h-4 w-4" />} onClick={() => set({ options: [...q.options, { id: `n${Date.now().toString(36)}`, text: '' }] })}>Add option</Button>
             )}
             {(errors.options || errors.correct) && <p className="mt-1.5 text-[13px] text-wrong">{errors.options ?? errors.correct}</p>}
           </fieldset>}
           <Field label="Explanation" optional hint="Hidden from students for now. Turn it on in Settings > Answer review.">{(p) => <Textarea {...p} rows={3} value={q.explanation} onChange={(e) => set({ explanation: e.target.value })} />}</Field>
-
-          {!isNew && <fieldset className="rounded-xl border border-line p-4">
-            <legend className="px-1 text-[13px] font-medium text-ink-2">Show in quizzes <span className="font-normal text-ink-4">optional</span></legend>
-            <p className="mb-3 text-[13px] text-ink-3">{q.type === 'single' || q.type === 'truefalse' || q.type === 'image' ? 'Tick a quiz to add this question to it. Quizzes show the answer, so leave exam-only questions unticked.' : 'Only single-answer questions can be used in quizzes.'}</p>
-            <div className="flex flex-wrap gap-2">
-              {([['today', 'Today’s quiz'], ['quiz', 'Quiz'], ['kids', 'Kids quiz']] as const).map(([pool, label]) => {
-                const on = !!q.quizPools?.includes(pool);
-                const usable = q.type === 'single' || q.type === 'truefalse' || q.type === 'image';
-                return (
-                  <button key={pool} type="button" role="checkbox" aria-checked={on} disabled={!usable && !on}
-                    onClick={() => set({ quizPools: on ? (q.quizPools ?? []).filter((x) => x !== pool) : [...(q.quizPools ?? []), pool] })}
-                    className={cn('inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-semibold transition-colors disabled:opacity-40',
-                      on ? 'border-pen bg-pen text-white' : 'border-line bg-surface text-ink-2 hover:border-pen/60')}>
-                    {on && <LuCheck className="h-3.5 w-3.5" />}{label}
-                  </button>
-                );
-              })}
-            </div>
-          </fieldset>}
 
           {!teluguOnly && langChoice === 'bi' && <fieldset className="rounded-xl border border-line bg-paper/60 p-4">
             <legend className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-ink-2"><LuLanguages className="h-4 w-4" />Telugu <span className="font-normal text-ink-4">optional</span></legend>
@@ -456,12 +423,22 @@ export function QuestionEditor({ initial, onClose, onSaved, initialTarget = 'cat
                   <Field label="Reason (Telugu)">{(p) => <Textarea {...p} rows={2} value={te.reason ?? ''} onChange={(e) => setTe({ reason: e.target.value })} />}</Field>
                 </div>
               )}
+              {q.type === 'match' && (q.matchPairs ?? []).map((m, i) => {
+                const pairs = (q.matchPairs ?? []).map((_, j) => te.matchPairs?.[j] ?? { left: '', right: '' });
+                return (
+                  <div key={i} className="grid grid-cols-2 gap-2">
+                    {(['left', 'right'] as const).map((side) => <Input key={side} value={pairs[i][side]} aria-label={`List ${side === 'left' ? 'I' : 'II'} row ${i + 1} in Telugu`} placeholder={`${m[side] || 'List item'} (Telugu)`}
+                      onChange={(e) => setTe({ matchPairs: pairs.map((x, j) => (j === i ? { ...x, [side]: e.target.value } : x)) })} />)}
+                  </div>
+                );
+              })}
               <div className="grid gap-2 sm:grid-cols-2">
                 {q.options.map((o, i) => (answerOnly && i !== answerAt ? null :
-                  <Input key={o.id} value={te.options[i] ?? ''} aria-label={answerOnly ? 'Answer in Telugu' : `Option ${OPTION_LETTERS[i]} in Telugu`} placeholder={answerOnly ? `${o.text || 'Answer'} (Telugu)` : `${OPTION_LETTERS[i]}. ${o.text || 'Option'} (Telugu)`}
+                  <Input key={o.id} value={te.options[i] ?? ''} disabled={fixedOptions} aria-label={answerOnly ? 'Answer in Telugu' : `Option ${OPTION_LETTERS[i]} in Telugu`} placeholder={answerOnly ? `${o.text || 'Answer'} (Telugu)` : `${OPTION_LETTERS[i]}. ${o.text || 'Option'} (Telugu)`}
                     onChange={(e) => setTe({ options: q.options.map((_, j) => (j === i ? e.target.value : te.options[j] ?? '')) })} />
                 ))}
               </div>
+              <Field label="Explanation (Telugu)" optional>{(p) => <Textarea {...p} rows={2} value={te.explanation ?? ''} onChange={(e) => setTe({ explanation: e.target.value })} placeholder="Shown to students who chose Telugu" />}</Field>
             </div>
           </fieldset>}
         </div>

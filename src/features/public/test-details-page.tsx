@@ -4,7 +4,8 @@ import { useQuery, useSession } from '@/hooks';
 import { lookup, resultService, testService } from '@/services';
 import { formatDate, inr, num, difficultyLabel, testMinutes } from '@/lib/utils';
 import { trialDaysLeft } from '@/lib/access';
-import { hasTelugu } from '@/lib/lang';
+import { LANGS, langName } from '@/lib/lang';
+import { NotAvailable } from '@/components/language-buttons';
 import { sectionLabel } from '@/lib/sections';
 import { Badge, Button, EmptyState, ButtonLink, Skeleton } from '@/components/ui';
 import { CategoryGlyph, DifficultyMeter } from '@/components/brand';
@@ -37,7 +38,8 @@ export function TestDetailsPage({ id }: { id: string }) {
   const totalMarks = questions.length * test.marksPerQuestion;
   const types = [...new Set(questions.map((q) => q.type))];
   const section = lookup.section(test);
-  const teCount = questions.filter(hasTelugu).length;
+  const langs = lookup.langCounts(test);
+  const inTest = test.questionIds.length;
   const premium = test.kind === 'premium';
 
   let access: { title: string; text: string; tone: 'pen' | 'marker' | 'right' };
@@ -72,7 +74,7 @@ export function TestDetailsPage({ id }: { id: string }) {
             <span className="inline-flex items-center gap-1.5"><LuUsers className="h-4 w-4" />{num(test.attempts)} attempts</span>
             {test.rating > 0 && <span className="inline-flex items-center gap-1.5"><LuStar className="h-4 w-4 fill-marker text-marker" />{test.rating.toFixed(1)} rating</span>}
             {section.difficulty !== 'general' && <span className="inline-flex items-center gap-1.5 rounded-md bg-sunken px-2 py-0.5"><DifficultyMeter level={section.difficulty} /></span>}
-            <span className="inline-flex items-center gap-1.5"><LuLanguages className="h-4 w-4" />English{teCount ? <> · <span lang="te">తెలుగు</span>{teCount < questions.length && ` (${teCount} of ${questions.length})`}</> : ''}</span>
+            <span className="inline-flex items-center gap-1.5"><LuLanguages className="h-4 w-4" />{LANGS.map((l, i) => <span key={l} className={langs[l] ? '' : 'text-ink-4'}>{i > 0 && ' · '}<span lang={l}>{langName[l]}</span>{langs[l] ? langs[l] < inTest && ` (${langs[l]} of ${inTest})` : <> <NotAvailable /></>}</span>)}</span>
           </div>
           <AttemptLine testId={test.id} className="mt-4 text-[14px]" />
         </div>

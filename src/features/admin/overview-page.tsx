@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { live } from '@/services/live/sync';
 import { LuUsers, LuActivity, LuFileText, LuPenLine, LuIndianRupee, LuGift, LuCreditCard, LuPlus, LuUserPlus, LuShoppingBag, LuUpload, LuSend } from 'react-icons/lu';
 import { Link, navigate } from '@/app/router';
 import { useQuery } from '@/hooks';
@@ -8,10 +10,12 @@ import { ButtonLink, Card, CardHeader, DataTable, RowsSkeleton, Skeleton, Stat }
 import { BarChart, LineChart, RankBars } from '@/components/charts';
 import { AdminHeader } from '@/components/layout/admin-layout';
 import { TxnStatus } from './shared';
+import { CategoryBreakdownCard } from './category-breakdown';
 
 const activityIcon: Record<ActivityItem['kind'], typeof LuUsers> = { signup: LuUserPlus, attempt: LuPenLine, purchase: LuShoppingBag, publish: LuSend, upload: LuUpload };
 
 export function AdminOverviewPage() {
+  useEffect(() => { void live.refetchIfOld(); }, []);
   const { data: o } = useQuery(() => adminService.overview(), []);
   const txns = useQuery(() => paymentService.listTransactions(), []);
 
@@ -30,8 +34,10 @@ export function AdminOverviewPage() {
             <Stat label="Revenue" value={inr(o.revenue)} icon={<LuIndianRupee className="h-4 w-4" />} sub={`${inr(o.revenueThisMonth)} this month`} />
             <Stat label="Free attempts" value={compact(o.freeAttempts)} icon={<LuGift className="h-4 w-4" />} />
             <Stat label="Paid attempts" value={compact(o.paidAttempts)} icon={<LuCreditCard className="h-4 w-4" />} />
-            <Stat label="Paid share of attempts" value={`${Math.round((o.paidAttempts / o.totalAttempts) * 100)}%`} icon={<LuCreditCard className="h-4 w-4" />} sub="Free tests drive most usage" className="col-span-2 lg:col-span-1" />
+            <Stat label="Paid share of attempts" value={`${o.totalAttempts ? Math.round((o.paidAttempts / o.totalAttempts) * 100) : 0}%`} icon={<LuCreditCard className="h-4 w-4" />} sub="Free tests drive most usage" className="col-span-2 lg:col-span-1" />
           </div>
+
+          <CategoryBreakdownCard className="mt-4" />
 
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[1.5fr_1fr]">
             <Card>

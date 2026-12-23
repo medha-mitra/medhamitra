@@ -33,10 +33,12 @@ function SettingsForm({ initial }: { initial: PlatformSettings }) {
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true);
-    await adminService.updateSettings({ ...v });
-    // Keep every paid test on the single paid price.
-    await testService.repriceAll();
-    setSaving(false);
+    try {
+      await adminService.updateSettings({ ...v });
+      // Keep every paid test on the single paid price.
+      await testService.repriceAll();
+    } catch (x) { toast({ tone: 'error', title: 'Settings not saved', description: (x as Error).message }); return; }
+    finally { setSaving(false); }
     toast({ tone: 'success', title: 'Settings saved', description: 'Changes apply across the student site straight away.' });
   };
 

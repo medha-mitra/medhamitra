@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { LuArrowLeft, LuRotateCcw, LuCheck, LuX, LuMinus, LuLightbulb, LuClock, LuTrophy, LuLanguages } from 'react-icons/lu';
 import type { Lang, QuestionOutcome, Result } from '@/types';
-import { hasTelugu, langName } from '@/lib/lang';
+import { inLanguage, langCounts, langNameEn, localize } from '@/lib/lang';
+import { LanguageButtons, pickLanguage } from '@/components/language-buttons';
 import { BookmarkButton, ReportButton } from '@/features/study/study-actions';
 import { Leaderboard } from '@/features/study/leaderboard';
 import { Link } from '@/app/router';
@@ -39,8 +40,7 @@ function ResultView({ result: r, attemptNumber, totalAttempts }: { result: Resul
   const start = useStartTest();
   const settings = lookup.settings();
   // Results open in the language the test was taken in; students can switch.
-  const [lang, setLang] = useState<Lang>(r.attempt.language ?? 'en');
-  const teCount = r.perQuestion.filter((p) => hasTelugu(p.question)).length;
+  const [lang, setLang] = useState<Lang>(() => pickLanguage(r.attempt.language ?? 'en', langCounts(r.perQuestion.map((p) => p.question))));
 
   return (
     <PageContainer className="py-8 sm:py-12">
@@ -115,7 +115,7 @@ function ResultView({ result: r, attemptNumber, totalAttempts }: { result: Resul
         <Leaderboard testId={r.test.id} className="mt-4" />
       </section>
 
-      <DetailedReview r={r} lang={lang} onLang={setLang} teCount={teCount} showExplanations={settings.showExplanations} />
+      <DetailedReview r={r} lang={lang} onLang={setLang} showExplanations={settings.showExplanations} />
     </PageContainer>
   );
 }
@@ -166,28 +166,24 @@ function PerformanceCharts({ r }: { r: Result }) {
   );
 }
 
-function DetailedReview({ r, lang, onLang, teCount, showExplanations }: {
-  r: Result; lang: Lang; onLang: (l: Lang) => void; teCount: number; showExplanations: boolean;
+function DetailedReview({ r, lang, onLang, showExplanations }: {
+  r: Result; lang: Lang; onLang: (l: Lang) => void; showExplanations: boolean;
 }) {
-  const teluguOnly = lookup.teluguOnlyTest(r.test.categoryId, r.perQuestion.map((p) => p.question));
+  const counts = langCounts(r.perQuestion.map((p) => p.question));
   const [filter, setFilter] = useState<'all' | QuestionOutcome>('all');
-  const items = r.perQuestion.map((p, i) => ({ ...p, n: i + 1 })).filter((p) => filter === 'all' || p.outcome === filter);
+  const items = r.perQuestion.map((p, i) => ({ ...p, n: i + 1 })).filter((p) => inLanguage(p.question, lang) && (filter === 'all' || p.outcome === filter));
   return (
     <section className="mt-10">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="font-display text-2xl font-semibold tracking-[-0.01em]">Answer review</h2>
-        {/* Telugu category tests are Telugu only: no language switch. */}
-        {!teluguOnly && <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <LuLanguages className="h-4 w-4 text-ink-3" aria-hidden />
-          <Tabs value={lang} onChange={onLang} size="sm" aria-label="Review language" items={[
-            { value: 'en', label: 'English' },
-            { value: 'te', label: langName.te },
-          ]} />
-        </div>}
+          <LanguageButtons value={lang} onChange={onLang} counts={counts} label="Review language" />
+        </div>
       </div>
-      {!teluguOnly && lang === 'te' && teCount < r.perQuestion.length && (
+      {counts[lang] < r.perQuestion.length && (
         <p className="mt-3 rounded-lg bg-sunken px-3.5 py-2.5 text-[13.5px] text-ink-2">
-          {teCount === 0 ? 'Telugu hasn’t been added for these questions yet, so they show in English.' : `Telugu is available for ${teCount} of ${r.perQuestion.length} questions. The rest show in English.`}
+          {counts[lang]} of {r.perQuestion.length} questions are in {langNameEn[lang]}. Switch language to see the others.
         </p>
       )}
       <div className="mt-4 flex justify-end">
@@ -215,10 +211,10 @@ function DetailedReview({ r, lang, onLang, teCount, showExplanations }: {
               </div>
               <QuestionStem question={p.question} compact lang={lang} />
               <div className="mt-5"><OptionList question={p.question} selected={p.selected} mode="review" lang={lang} /></div>
-              {showExplanations && p.question.explanation && (
+              {showExplanations && localize(p.question, lang).explanation && (
                 <div className="mt-5 flex gap-3 rounded-lg bg-marker-50 p-4">
                   <LuLightbulb className="mt-0.5 h-5 w-5 shrink-0 text-marker-ink" />
-                  <div className="text-[14.5px] leading-relaxed text-ink-2"><span className="font-semibold text-ink">Explanation. </span>{p.question.explanation}</div>
+                  <div className="text-[14.5px] leading-relaxed text-ink-2"><span className="font-semibold text-ink">Explanation. </span>{localize(p.question, lang).explanation}</div>
                 </div>
               )}
             </Card>

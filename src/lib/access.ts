@@ -3,7 +3,7 @@
  *
  * - Guests ("free users") can only take the home-page quiz.
  * - Free tests: unlimited attempts for every signed-in student.
- * - Registered students: every test is open, unlimited, for the trial (30 days).
+ * - Registered students: every test is open, unlimited, for the trial (7 days from sign-up).
  * - Paid tests after the trial: buy once, then unlimited attempts.
  * - Privileged logins and admins: everything, always.
  */
@@ -26,6 +26,13 @@ export function userTypeOf(user: User, purchases: Purchase[]): UserType {
   if (purchases.some((p) => p.userId === user.id && p.kind === 'test')) return 'paid';
   return 'registered';
 }
+
+/**
+ * Premium quiz questions follow the same rule as paid tests: open during the trial, to paid students,
+ * lifetime logins and admins. The server enforces it (has_premium_access).
+ */
+export const hasPremiumAccess = (user: User | null, purchases: Purchase[]) =>
+  !!user && (user.role === 'admin' || userTypeOf(user, purchases) !== 'registered' || trialActive(user));
 
 export const userTypeLabel: Record<UserType, string> = {
   registered: 'Registered',

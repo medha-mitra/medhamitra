@@ -76,6 +76,8 @@ const routes: RouteDef[] = [
   { path: '/admin/tests/:id/edit', shell: 'admin', role: 'admin', render: (p) => <AdminTestEditorPage id={p.id} /> },
   { path: '/admin/tests/:id/preview', shell: 'admin', role: 'admin', render: (p) => <AdminTestPreviewPage id={p.id} /> },
   { path: '/admin/questions', shell: 'admin', role: 'admin', render: () => <AdminQuestionBankPage /> },
+  { path: '/admin/questions/:cat', shell: 'admin', role: 'admin', render: (p) => <AdminQuestionBankPage categoryId={p.cat} /> },
+  { path: '/admin/questions/:cat/:sub', shell: 'admin', role: 'admin', render: (p) => <AdminQuestionBankPage categoryId={p.cat} subject={p.sub} /> },
   { path: '/admin/upload', shell: 'admin', role: 'admin', render: () => <AdminBulkUploadPage /> },
   { path: '/admin/users', shell: 'admin', role: 'admin', render: () => <AdminUsersPage /> },
   { path: '/admin/payments', shell: 'admin', role: 'admin', render: () => <AdminPaymentsPage /> },
@@ -115,7 +117,7 @@ const titles: Record<string, string> = {
   '/mytests': 'My tests', '/results': 'Results', '/results/:id': 'Your result', '/profile': 'Profile', '/revision': 'Revision', '/play': 'Quiz', '/admin/reports': 'Question reports', '/checkout/:testId': 'Checkout',
   '/exam/:id': 'Exam in progress', '/admin': 'Admin overview', '/admin/categories': 'Admin categories',
   '/admin/tests': 'Admin tests', '/admin/tests/new': 'New test', '/admin/tests/:id/edit': 'Edit test', '/admin/tests/:id/preview': 'Preview test',
-  '/admin/questions': 'Question bank', '/admin/upload': 'Upload question papers', '/admin/users': 'Users',
+  '/admin/questions': 'Question bank', '/admin/questions/:cat': 'Question bank', '/admin/questions/:cat/:sub': 'Question bank', '/admin/upload': 'Upload question papers', '/admin/users': 'Users',
   '/admin/payments': 'Payments', '/admin/analytics': 'Analytics', '/admin/settings': 'Settings',
 };
 

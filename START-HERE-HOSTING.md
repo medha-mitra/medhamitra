@@ -10,7 +10,10 @@ makes the emails come from noreply@zetacraft.com.
 
 ## 1. Supabase database (SQL Editor)
 
-Run the files in `supabase/migrations/` in number order (0001 … 0011). Each file is safe to run twice.
+Run the files in `supabase/migrations/` in number order (0001 … 0019). Each file is safe to run twice.
+
+**Updating a site that is already live:** run `0019_question_management.sql` first, then deploy the new website. It sets the
+free trial to 7 days. Accounts still on an old 30-day trial then end 7 days after they signed up; trials you extended by hand are kept.
 
 - New project: run all of them, 0001 to 0011.
 - Already ran up to 0010: run only **`0011_live_data.sql`**.

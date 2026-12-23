@@ -54,7 +54,7 @@ function loadRazorpay(): Promise<RazorpayCtor> {
 
 /** Calls one of our Edge Functions as the signed-in student; turns its errors into plain words. */
 async function callFunction<T>(name: string, body: unknown): Promise<T> {
-  const { data, error } = await supabase().functions.invoke(name, { body });
+  const { data, error } = await supabase().functions.invoke(name, { body: body as Record<string, unknown> });
   if (error) {
     let message = error.message;
     try { const ctx = await (error as { context?: Response }).context?.json(); if (ctx?.error) message = ctx.error; } catch { /* no JSON body */ }

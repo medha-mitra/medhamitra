@@ -73,7 +73,7 @@ function useScrolled(threshold = 8) {
 function CategoriesMenu({ active }: { active: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   const path = usePath();
   useEffect(() => setOpen(false), [path]);
   useEffect(() => {
@@ -229,7 +229,7 @@ export function SiteLayout({ children, footer = true }: { children: ReactNode; f
 
       {student && (
         <nav className="fixed inset-x-0 bottom-0 z-30 glass border-t border-line shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.25)] md:hidden" aria-label="Student">
-          <ul className="grid grid-cols-5">
+          <ul className="grid grid-cols-6">
             {studentNav.filter((n) => n.to !== '/profile' && n.to !== '/play').map((n) => {
               const active = isActive(path, n.to);
               const I = n.icon;

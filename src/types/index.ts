@@ -95,6 +95,9 @@ export interface TeluguText {
   passage?: string;
   assertion?: string;
   reason?: string;
+  /** Match the following: the two lists in Telugu, row by row. */
+  matchPairs?: MatchPair[];
+  explanation?: string;
 }
 
 export interface Question {
@@ -122,6 +125,10 @@ export interface Question {
   createdAt: string;
   /** Quizzes this question appears in: Today's quiz, the Quiz, the Kids quiz. */
   quizPools?: QuizPool[];
+  /** Premium question: in quizzes it shows only to students with an active trial, a purchase or a lifetime login. */
+  premium?: boolean;
+  /** When it was put into Today's quiz (set by the database). Shown first on that day. */
+  todaySince?: string;
 }
 
 export type QuizPool = 'today' | 'quiz' | 'kids';
@@ -144,6 +151,8 @@ export interface Test {
   status: 'published' | 'draft';
   /** The test's language: English only, English + Telugu, or Telugu only (worked out from its questions). */
   language?: TestLanguage;
+  /** How many of its questions exist in each language, from the database. */
+  langCounts?: Record<Lang, number>;
   featured: boolean;
   attempts: number; // popularity counter
   rating: number;
@@ -163,6 +172,14 @@ export interface Attempt {
   autoSubmitted: boolean;
   /** Language chosen before the test. Answers are option ids, so they don't depend on it. */
   language?: Lang;
+  /** The questions that were in the paper when it was taken. */
+  questionIds?: string[];
+  /** The marks the server gave. Editing a question later doesn't change them. */
+  marks?: { score: number; maxScore: number; correct: number; incorrect: number };
+  /** The questions exactly as they were in this attempt (loaded for the answer review). */
+  paper?: Question[];
+  /** The server's record of the started test; it is marked against those questions. */
+  sittingId?: string;
 }
 
 export type QuestionOutcome = 'correct' | 'incorrect' | 'unattempted';

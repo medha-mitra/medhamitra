@@ -42,7 +42,7 @@ language sql stable security definer set search_path = public as $$
       and (p.role = 'admin' or (t.status = 'published' and (
             p.is_privileged                         -- lifetime logins
          or t.price_inr = 0                          -- free tests: always unlimited
-         or p.trial_ends_at > now()                  -- 30-day trial: everything
+         or p.trial_ends_at > now()                  -- free trial: everything
          or exists (select 1 from purchases pu where pu.user_id = p.id and pu.test_id = t.id))))
   );
 $$;

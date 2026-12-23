@@ -82,8 +82,9 @@ function Pricing() {
   const setPrice = async (testId: string, price: number) => {
     const full = tests.data!.find((t) => t.id === testId)!;
     setSaving(testId);
-    await testService.saveTest({ ...full, price });
-    setSaving(null);
+    try { await testService.saveTest({ ...full, price }); }
+    catch (e) { toast({ tone: 'error', title: 'Price not saved', description: (e as Error).message }); return; }
+    finally { setSaving(null); }
     toast({ tone: 'success', title: `${full.title} now ${price ? inr(price) : 'free'}` });
   };
 
@@ -103,7 +104,8 @@ function Pricing() {
               <Input type="number" min={1} aria-label="Premium mock price" value={review ?? settings.data.premiumMockPrice} onChange={(e) => setReview(Number(e.target.value))} />
               <Button variant="secondary" disabled={review === null || review === settings.data.premiumMockPrice} onClick={async () => {
                 if (!review || review < 1) return toast({ tone: 'error', title: 'Enter a price of at least ₹1' });
-                await adminService.updateSettings({ premiumMockPrice: review }); setReview(null); toast({ tone: 'success', title: `Premium mock price now ${inr(review)}` });
+                try { await adminService.updateSettings({ premiumMockPrice: review }); } catch (e) { return toast({ tone: 'error', title: 'Price not saved', description: (e as Error).message }); }
+                setReview(null); toast({ tone: 'success', title: `Premium mock price now ${inr(review)}` });
               }}>Save</Button>
             </div>
           </div>

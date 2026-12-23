@@ -16,9 +16,9 @@ export { quizService, matchesTyped, type QuizItem, type QuizOutcome } from './mo
 export { db as mockDb } from './mock-db';
 
 import { db } from './mock-db';
-import type { Question, Test } from '@/types';
-import { isTeluguScript } from '@/lib/lang';
-import { testLanguage } from '@/lib/test-language';
+import type { Question, Test, TestLanguage } from '@/types';
+import { inLanguage } from '@/lib/lang';
+import { offeredIn, testLangCounts, testLanguage } from '@/lib/test-language';
 import { sectionOf } from '@/lib/sections';
 /** Synchronous lookups for small reference data (categories, settings, ownership), loaded at start. */
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
@@ -62,10 +62,13 @@ export const lookup = {
     return !!c && (c.slug === 'telugu' || c.name.trim().toLowerCase() === 'telugu');
   },
   /** English only, English + Telugu or Telugu only (see lib/test-language). */
-  testLanguage: (t: Test) => testLanguage(t, db.read().questions, db.read().categories),
-  /** A test taken in Telugu only: the Telugu category, or every question written in Telugu with no English version. */
-  teluguOnlyTest: (categoryId: string | undefined, questions: Question[] | undefined): boolean =>
-    lookup.teluguOnly(categoryId) || (!!questions?.length && questions.every((q) => !q.te?.text?.trim() && isTeluguScript(q.text))),
+  testLanguage: (t: Test) => testLanguage(t, db.read().questions),
+  offeredIn: (t: Test, want: TestLanguage) => offeredIn(t, db.read().questions, want),
+  /** How many of a test's questions exist in each language. */
+  langCounts: (t: Test) => testLangCounts(t, db.read().questions),
+  /** A test taken in Telugu only: no question exists in English. */
+  teluguOnlyTest: (questions: Question[] | undefined): boolean =>
+    !!questions?.length && !questions.some((q) => inLanguage(q, 'en')) && questions.some((q) => inLanguage(q, 'te')),
   /** Every test, drafts included (admin screens). */
   allTests: () => db.read().tests,
   user: (id: string) => db.read().users.find((u) => u.id === id),

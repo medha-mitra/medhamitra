@@ -13,7 +13,8 @@ import { ButtonLink, CardGridSkeleton, EmptyState } from '@/components/ui';
 import { CategoryGlyph, DifficultyMeter } from '@/components/brand';
 import { TestCard } from '@/components/test-card';
 import { PageContainer } from '@/components/layout/site-layout';
-import { TEST_LANGUAGES, TestLanguageTiles, type TestLanguageFilter } from '@/components/test-language-tiles';
+import { ScrollRow } from '@/components/scroll-row';
+import { languageCounts, TEST_LANGUAGES, TestLanguageTiles, type TestLanguageFilter } from '@/components/test-language-tiles';
 
 export function CategoryPage({ id }: { id: string }) {
   const category = lookup.category(id);
@@ -21,12 +22,8 @@ export function CategoryPage({ id }: { id: string }) {
   // English only / Telugu only / English + Telugu tiles.
   const [lang, setLang] = useState<TestLanguageFilter>('all');
   useEffect(() => setLang('all'), [id]);
-  const counts = useMemo(() => {
-    const c: Partial<Record<TestLanguageFilter, number>> = { all: all?.length ?? 0, en: 0, te: 0, bi: 0 };
-    all?.forEach((t) => { const l = lookup.testLanguage(t); c[l] = (c[l] ?? 0) + 1; });
-    return c;
-  }, [all]);
-  const data = useMemo(() => (lang === 'all' ? all : all?.filter((t) => lookup.testLanguage(t) === lang)), [all, lang]);
+  const counts = languageCounts(all);
+  const data = useMemo(() => (lang === 'all' ? all : all?.filter((t) => lookup.offeredIn(t, lang))), [all, lang]);
 
   const sections = useMemo(() => {
     if (!data || !category) return [];
@@ -68,7 +65,7 @@ export function CategoryPage({ id }: { id: string }) {
           {/* Always shown, also on categories with no tests yet. */}
           <TestLanguageTiles className="mt-6" value={lang} onChange={setLang} counts={counts} />
           {sections.length > 1 && (
-            <nav aria-label="Sections" className="mt-7 flex flex-wrap gap-2">
+            <nav aria-label="Sections" className="mt-7"><ScrollRow label="Sections">
               {sections.map((s) => (
                 <a key={s.subject} href={`#sec-${slug(s.subject)}`}
                   onClick={(e) => { e.preventDefault(); document.getElementById(`sec-${slug(s.subject)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
@@ -76,7 +73,7 @@ export function CategoryPage({ id }: { id: string }) {
                   {s.subject} <span className="tabular text-ink-4">{s.count}</span>
                 </a>
               ))}
-            </nav>
+            </ScrollRow></nav>
           )}
         </PageContainer>
       </section>

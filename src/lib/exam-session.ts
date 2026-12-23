@@ -13,6 +13,8 @@ export interface ExamSession {
   visited: string[];
   index: number;
   lang: Lang;
+  /** The server's copy of this test for this student (test_sittings): the same questions after a refresh. */
+  sittingId?: string;
 }
 
 const key = (userId: string, testId: string) => `mitramedha-exam:${userId}:${testId}`;

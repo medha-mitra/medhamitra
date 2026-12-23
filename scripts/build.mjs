@@ -150,12 +150,22 @@ async function buildVendor() {
   try { await bundle('jszip.js', "export { default } from 'jszip';"); done.push('jszip'); } catch { /* not installed: Word/Excel reading off */ }
   try { await bundle('pdf-lib.js', "export * from 'pdf-lib';"); done.push('pdf-lib'); } catch { /* not installed: PDF download off */ }
   try {
+    // PDF downloads: letter shaping (Telugu) and the fonts that go into the PDF.
+    await bundle('fontkit.js', "export { create } from 'fontkit';");
+    const font = (pkg, file) => path.join(root, 'node_modules', '@expo-google-fonts', pkg, file);
+    fs.copyFileSync(font('noto-sans', '400Regular/NotoSans_400Regular.ttf'), path.join(out, 'latin-regular.ttf'));
+    fs.copyFileSync(font('noto-sans', '700Bold/NotoSans_700Bold.ttf'), path.join(out, 'latin-bold.ttf'));
+    fs.copyFileSync(font('noto-sans-telugu', '400Regular/NotoSansTelugu_400Regular.ttf'), path.join(out, 'telugu-regular.ttf'));
+    fs.copyFileSync(font('noto-sans-telugu', '700Bold/NotoSansTelugu_700Bold.ttf'), path.join(out, 'telugu-bold.ttf'));
+    done.push('fontkit');
+  } catch { /* not installed: PDF download off */ }
+  try {
     const pdfjs = path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/build/pdf.min.mjs')));
     fs.copyFileSync(path.join(pdfjs, 'pdf.min.mjs'), path.join(out, 'pdf.js'));
     fs.copyFileSync(path.join(pdfjs, 'pdf.worker.min.mjs'), path.join(out, 'pdf.worker.js'));
     done.push('pdfjs');
   } catch { /* not installed: PDF reading off */ }
-  if (done.length < 3) console.log(`Admin tools built: ${done.join(', ') || 'none'} (run npm install for the rest)`);
+  if (done.length < 4) console.log(`Admin tools built: ${done.join(', ') || 'none'} (run npm install for the rest)`);
 }
 
 export const paths = { root, src, dist };

@@ -167,7 +167,7 @@ export const adminService = {
 
   async updateUser(userId: string, patch: Partial<Pick<User, 'status' | 'trialEndsAt'>>) {
     await latency(300, 500);
-    db.write((d) => ({ ...d, users: d.users.map((u) => (u.id === userId ? { ...u, ...patch } : u)) }));
+    await live.save((d) => ({ ...d, users: d.users.map((u) => (u.id === userId ? { ...u, ...patch } : u)) }));
   },
 
   async getSettings(): Promise<PlatformSettings> {
@@ -177,7 +177,7 @@ export const adminService = {
 
   async updateSettings(patch: Partial<PlatformSettings>): Promise<PlatformSettings> {
     await latency(400, 700);
-    db.write((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
+    await live.save((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
     return db.read().settings;
   },
 

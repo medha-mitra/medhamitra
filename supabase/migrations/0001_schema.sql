@@ -25,7 +25,7 @@ create table profiles (
   city           text,
   phone          text,
   target_exam    text,
-  -- Every test is open until this moment (30 days after sign-up by default).
+  -- Every test is open until this moment (7 days after sign-up by default).
   trial_ends_at  timestamptz not null,
   -- The ten static lifetime logins. They sign in with login_id; Auth stores <login_id>@privileged.mitramedha.in.
   is_privileged  boolean not null default false,

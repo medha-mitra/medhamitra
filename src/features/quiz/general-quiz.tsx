@@ -208,7 +208,7 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
         </div>
 
         <div key={`${cat}-${index}`} className="slide-in mt-5">
-          <h3 lang={isTeluguScript(q.text) ? 'te' : undefined} className={cn('font-bold leading-snug text-ink', kids ? 'text-[21px] sm:text-[24px]' : 'text-[19px] sm:text-[21px]')}>{q.text}</h3>
+          <h3 lang={isTeluguScript(q.text) ? 'te' : undefined} className={cn('whitespace-pre-line font-bold leading-snug text-ink', kids ? 'text-[21px] sm:text-[24px]' : 'text-[19px] sm:text-[21px]')}>{q.text}</h3>
           {q.passage && <p className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-line bg-paper p-3.5 text-[15px] leading-relaxed text-ink-2">{q.passage}</p>}
           {q.assertion && <p className="mt-3 rounded-xl border border-line bg-paper p-3.5 text-[15px] leading-relaxed text-ink-2"><b>A:</b> {q.assertion}<br /><b>R:</b> {q.reason}</p>}
           {!!q.matchPairs?.length && <ul className="mt-3 divide-y divide-line rounded-xl border border-line text-[15px]">{q.matchPairs.map((p, i) => <li key={i} className="grid grid-cols-2 gap-3 px-3.5 py-2"><span>{p.left}</span><span>{p.right}</span></li>)}</ul>}

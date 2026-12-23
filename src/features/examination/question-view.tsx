@@ -22,7 +22,7 @@ export function QuestionStem({ question, compact = false, lang = 'en' }: { quest
           <p data-q-body className="text-[15px] leading-[1.7] text-ink-2">{q.passage}</p>
         </div>
       )}
-      <p data-q-text className={cn('font-display font-bold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[17px]' : 'text-[20px] sm:text-[22px]')}>{q.text}</p>
+      <p data-q-text className={cn('whitespace-pre-line font-display font-bold leading-snug tracking-[-0.01em] text-ink', compact ? 'text-[17px]' : 'text-[20px] sm:text-[22px]')}>{q.text}</p>
       {q.imageDataUrl && (
         <figure className="overflow-hidden rounded-lg border border-line bg-paper">
           <img src={q.imageDataUrl} alt={q.imageAlt ?? 'Question illustration'} className="mx-auto max-h-64 w-full object-contain" />

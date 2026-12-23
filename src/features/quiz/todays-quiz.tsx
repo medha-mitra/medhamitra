@@ -199,7 +199,7 @@ export function TodaysQuiz({ className }: { className?: string }) {
                   {r.correct ? <LuCheck className="h-3 w-3" strokeWidth={3} /> : <LuX className="h-3 w-3" strokeWidth={3} />}
                 </span>
                 <div className="min-w-0 text-[14px]">
-                  <p className="font-semibold text-ink">{i + 1}. {r.item.text}</p>
+                  <p className="whitespace-pre-line font-semibold text-ink">{i + 1}. {r.item.text}</p>
                   {r.item.image && <img src={r.item.image} alt={r.item.imageAlt ?? 'Question picture'} className="mt-2 max-h-28 rounded-lg border border-line object-contain" />}
                   <p className="mt-1 text-ink-2">
                     {r.correct ? <>Your answer: <b>{r.correctText}</b></> : <>
@@ -245,7 +245,7 @@ export function TodaysQuiz({ className }: { className?: string }) {
           <span className="text-ink-2">Question {index + 1}</span>
           {cat && <span className="rounded-full border border-[#DCD4FF] bg-[#EDE9FF] px-2.5 py-0.5 text-[12.5px] text-pen">{cat.name}</span>}
         </p>
-        <p className="mt-2 text-[19px] font-semibold leading-snug text-ink">{item.text}</p>
+        <p className="mt-2 whitespace-pre-line text-[19px] font-semibold leading-snug text-ink">{item.text}</p>
         <Extras item={item} />
         {item.image && (
           <figure className="mt-3 overflow-hidden rounded-xl border border-line bg-paper">

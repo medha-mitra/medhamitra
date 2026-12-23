@@ -58,7 +58,7 @@ export function splitAnswerKeys(lines: string[]): { body: string[]; blocks: KeyB
     while (from > 0 && answerLine(body[from - 1])) from--;
     while (from < body.length && !/^(?:Q\.?\s*)?\(?\d/i.test(body[from])) from++;
     const tail = body.slice(from);
-    const questions = body.slice(0, from).filter((l) => NUMBERED.test(l)).length;
+    const questions = new Set(body.slice(0, from).flatMap((l) => l.match(/^(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[.)]/i)?.[1] ?? [])).size;
     const covered = entries(tail).filter((e) => !isNo(e.value)).length;
     if (covered >= 2 && covered >= questions * 0.6) { body.length = from; blocks.push({ at: from, lines: tail }); }
   }

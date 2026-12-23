@@ -189,16 +189,16 @@ export function RowSummary({ r, quiz = false }: { r: ExtractedQuestion; quiz?: b
   const letters = answerLetters(r.answer);
   if (quiz && r.type === 'truefalse') return (
     <>
-      <p className="text-[14.5px] font-semibold leading-snug text-ink">{r.text}</p>
-      {r.te?.text && <p lang="te" className="mt-1 text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
+      <p className="text-[14.5px] whitespace-pre-line font-semibold leading-snug text-ink">{r.text}</p>
+      {r.te?.text && <p lang="te" className="mt-1 whitespace-pre-line text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
       {r.imageDataUrl ? <img src={r.imageDataUrl} alt="" className="mt-2 h-16 w-24 rounded object-cover ring-1 ring-line" /> : r.image?.trim() && <Badge tone="wrong" className="mt-2">Picture needed</Badge>}
       <p className="mt-2 text-[13.5px] text-ink-2">True or false · Answer: <b className="text-ok">{r.answer === 'A' ? r.options[0] : r.answer === 'B' ? r.options[1] : '—'}</b></p>
     </>
   );
   if (quiz && isQuizRow(r)) return (
     <>
-      <p className="text-[14.5px] font-semibold leading-snug text-ink">{r.text}</p>
-      {r.te?.text && <p lang="te" className="mt-1 text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
+      <p className="text-[14.5px] whitespace-pre-line font-semibold leading-snug text-ink">{r.text}</p>
+      {r.te?.text && <p lang="te" className="mt-1 whitespace-pre-line text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
       {r.imageDataUrl ? <img src={r.imageDataUrl} alt="" className="mt-2 h-16 w-24 rounded object-cover ring-1 ring-line" /> : r.image?.trim() && <Badge tone="wrong" className="mt-2">Picture needed</Badge>}
       <p className="mt-2 text-[13.5px] text-ink-2">Answer: <b className="text-ok">{r.options[0] || '—'}</b>{r.te?.options[0] && <span lang="te"> / <b className="text-ok">{r.te.options[0]}</b></span>}</p>
     </>
@@ -210,8 +210,8 @@ export function RowSummary({ r, quiz = false }: { r: ExtractedQuestion; quiz?: b
         {r.imageDataUrl ? <img src={r.imageDataUrl} alt="" className="h-10 w-14 rounded object-cover ring-1 ring-line" /> : (r.type === 'image' || r.image?.trim()) && <Badge tone="wrong">Picture needed</Badge>}
       </div>
       {r.type === 'passage' && r.passage && <p className="mt-2 line-clamp-2 rounded-lg bg-paper px-3 py-2 text-[13px] text-ink-2">{r.passage}</p>}
-      <p className="mt-1.5 text-[14.5px] font-semibold leading-snug text-ink">{r.text}</p>
-      {r.te?.text && <p lang="te" className="mt-1 text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
+      <p className="mt-1.5 text-[14.5px] whitespace-pre-line font-semibold leading-snug text-ink">{r.text}</p>
+      {r.te?.text && <p lang="te" className="mt-1 whitespace-pre-line text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
       {r.type === 'assertion' && (
         <div className="mt-1.5 space-y-0.5 text-[13.5px] text-ink-2"><p><b>A:</b> {r.assertion}</p><p><b>R:</b> {r.reason}</p></div>
       )}

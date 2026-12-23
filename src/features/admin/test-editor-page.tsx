@@ -1,0 +1,218 @@
+import { useEffect, useMemo, useState } from 'react';
+import { LuArrowLeft, LuPlus, LuTrash2, LuArrowUp, LuArrowDown, LuSearch, LuEye, LuDatabase } from 'react-icons/lu';
+import type { Question, Test } from '@/types';
+import { sectionLabel, sectionOf } from '@/lib/sections';
+import { Link, navigate } from '@/app/router';
+import { useQuery } from '@/hooks';
+import { lookup, testService } from '@/services';
+import { cn, inr, QUESTIONS_PER_TEST, testMinutes } from '@/lib/utils';
+import { Badge, Button, Card, CardHeader, Checkbox, EmptyState, Field, Input, Modal, Select, Skeleton, Switch, Textarea, useToast } from '@/components/ui';
+import { AdminHeader } from '@/components/layout/admin-layout';
+import { questionTypeLabel } from '@/features/examination/question-view';
+import { PublishStatus } from './shared';
+import { QuestionEditor, blankQuestion } from './question-editor';
+
+type Draft = Omit<Test, 'id' | 'attempts' | 'rating' | 'createdAt'> & { id?: string };
+
+const defaultInstructions = [
+  'You get 10 minutes. The timer is the same for every student.',
+  'Wrong answers don’t cost marks, so attempt every question.',
+  'Each question has one correct answer unless it says “Select all that apply”.',
+  'You can move between questions and change answers until you submit.',
+  'The test submits automatically when the timer reaches zero.',
+];
+
+function blankTest(): Draft {
+  return {
+    title: '', categoryId: lookup.mixedCategoryId(), subject: 'General', kind: 'standard', description: '', questionIds: [], difficulty: 'medium',
+    marksPerQuestion: 1, price: 0, status: 'draft', featured: false, instructions: defaultInstructions,
+  };
+}
+
+export function AdminTestEditorPage({ id }: { id?: string }) {
+  const existing = useQuery(() => (id ? testService.getTest(id) : Promise.resolve(null)), [id]);
+  if (id && existing.loading) return <Skeleton className="h-[600px] w-full rounded-xl" />;
+  if (id && !existing.data) return <EmptyState title="Test not found" action={<Button onClick={() => navigate('/admin/tests')}>Back to tests</Button>} />;
+  return <Editor key={id ?? 'new'} initial={existing.data?.test ?? blankTest()} />;
+}
+
+function Editor({ initial }: { initial: Draft }) {
+  const toast = useToast();
+  const [v, setV] = useState<Draft>(initial);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState<null | 'draft' | 'publish'>(null);
+  const [picker, setPicker] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [priceMode, setPriceMode] = useState<'free' | 'paid'>(initial.price === 0 ? 'free' : 'paid');
+  const st = lookup.settings();
+  const paidPrice = v.kind === 'premium' ? st.premiumMockPrice : st.paidTestPrice;
+  const allQuestions = useQuery(() => testService.listQuestions(), []);
+  const cats = lookup.allCategories();
+  const set = (p: Partial<Draft>) => setV((s) => ({ ...s, ...p }));
+  const selected = useMemo(() => v.questionIds.map((qid) => allQuestions.data?.find((q) => q.id === qid)).filter((q): q is Question => !!q), [v.questionIds, allQuestions.data]);
+
+  useEffect(() => { set({ price: priceMode === 'free' ? 0 : paidPrice }); }, [priceMode, paidPrice]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async (publish: boolean, thenPreview = false) => {
+    const e: Record<string, string> = {};
+    if (v.title.trim().length < 4) e.title = 'Give the test a title of at least 4 characters.';
+    if (v.description.trim().length < 15) e.description = 'Describe the test in a sentence (at least 15 characters).';
+    if (v.marksPerQuestion <= 0) e.marks = 'Marks per question must be more than 0.';
+    if (publish && v.questionIds.length === 0) e.questions = 'Add at least one question before publishing.';
+    setErrors(e);
+    if (Object.keys(e).length) { toast({ tone: 'error', title: 'Fix the highlighted fields', description: Object.values(e)[0] }); return; }
+    setSaving(publish ? 'publish' : 'draft');
+    const saved = await testService.saveTest({ ...v, title: v.title.trim(), status: publish ? 'published' : v.status, instructions: v.instructions.filter((i) => i.trim()) });
+    setSaving(null);
+    if (!thenPreview) toast({ tone: 'success', title: publish ? 'Test published' : 'Test saved', description: publish ? 'Students can see it now.' : undefined });
+    if (thenPreview) navigate(`/admin/tests/${saved.id}/preview`);
+    else if (!v.id) navigate(`/admin/tests/${saved.id}/edit`, { replace: true });
+    else setV({ ...v, status: saved.status });
+  };
+
+  const move = (i: number, d: -1 | 1) => {
+    const ids = [...v.questionIds]; const j = i + d;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]]; set({ questionIds: ids });
+  };
+
+  return (
+    <>
+      <Link to="/admin/tests" className="mb-4 inline-flex items-center gap-1.5 text-sm text-ink-3 hover:text-ink"><LuArrowLeft className="h-4 w-4" />All tests</Link>
+      <AdminHeader title={v.id ? 'Edit test' : 'New test'} description={v.id ? <span className="inline-flex items-center gap-2">{initial.title}<PublishStatus status={v.status} /></span> : 'Set up the details, choose questions, then publish.'}
+        actions={<>
+          <Button variant="secondary" icon={<LuEye className="h-4 w-4" />} onClick={() => save(false, true)}>Save and preview</Button>
+          <Button variant="secondary" loading={saving === 'draft'} onClick={() => save(false)}>{v.status === 'published' ? 'Save changes' : 'Save draft'}</Button>
+          {v.status !== 'published' && <Button loading={saving === 'publish'} onClick={() => save(true)}>Publish</Button>}
+        </>} />
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_380px]">
+        <div className="space-y-4">
+          <Card>
+            <CardHeader title="Details" />
+            <div className="grid gap-4 p-5 sm:grid-cols-2">
+              <Field label="Title" error={errors.title} className="sm:col-span-2">{(p) => <Input {...p} value={v.title} onChange={(e) => set({ title: e.target.value })} placeholder="e.g. SSC CGL General Awareness Mock 2" />}</Field>
+              <Field label="Category">{(p) => (
+                <Select {...p} value={v.categoryId} onChange={(e) => set({ categoryId: e.target.value })}>
+                  {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              )}</Field>
+              <Field label="Test type">{(p) => (
+                <Select {...p} value={v.kind ?? 'standard'} onChange={(e) => set({ kind: e.target.value as 'standard' | 'premium' })}>
+                  <option value="standard">Category test</option><option value="premium">Premium Preparation Mock</option>
+                </Select>
+              )}</Field>
+              <div className="sm:col-span-2 rounded-lg bg-paper px-3.5 py-2.5 text-[13px] text-ink-2">
+                <span className="font-semibold text-ink">Section students see: </span>
+                {sectionLabel(sectionOf({ ...v, id: v.id ?? 'new', attempts: 0, rating: 0, createdAt: '' } as Test, lookup.questions())) ?? 'General'}.
+                {' '}It follows the published subcategory and level of this test’s questions. Change them in the question bank, then publish.
+              </div>
+              <Field label="Description" error={errors.description} className="sm:col-span-2">{(p) => <Textarea {...p} rows={2} value={v.description} onChange={(e) => set({ description: e.target.value })} placeholder="What the test covers and who it’s for" />}</Field>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader title="Questions" description={`${v.questionIds.length} selected, ${v.questionIds.length * v.marksPerQuestion} total marks`}
+              action={<div className="flex gap-2">
+                <Button size="sm" variant="secondary" icon={<LuDatabase className="h-4 w-4" />} onClick={() => setPicker(true)}>Add from bank</Button>
+                <Button size="sm" icon={<LuPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>New question</Button>
+              </div>} />
+            <div className="p-5">
+              {errors.questions && <p className="mb-3 text-[13px] text-wrong">{errors.questions}</p>}
+              {selected.length === 0 ? (
+                <EmptyState title="No questions yet" description="Add questions from the bank, write a new one, or upload a question paper." />
+              ) : (
+                <ol className="divide-y divide-line rounded-lg border border-line">
+                  {selected.map((q, i) => (
+                    <li key={q.id} className="flex items-start gap-3 px-3 py-3">
+                      <span className="mt-0.5 w-6 text-right text-[13px] font-semibold text-ink-4 tabular">{i + 1}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm leading-snug text-ink">{q.text}</p>
+                        <div className="mt-1 flex flex-wrap gap-1.5"><Badge>{questionTypeLabel[q.type]}</Badge>{q.published.subject !== 'General' && <Badge tone="outline">{q.published.subject}</Badge>}</div>
+                      </div>
+                      <div className="flex shrink-0">
+                        <Button size="icon-sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up"><LuArrowUp className="h-4 w-4" /></Button>
+                        <Button size="icon-sm" variant="ghost" disabled={i === selected.length - 1} onClick={() => move(i, 1)} aria-label="Move down"><LuArrowDown className="h-4 w-4" /></Button>
+                        <Button size="icon-sm" variant="danger-ghost" onClick={() => set({ questionIds: v.questionIds.filter((x) => x !== q.id) })} aria-label="Remove question"><LuTrash2 className="h-4 w-4" /></Button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader title="Instructions" description="Shown on the test page and before the timer starts" />
+            <div className="space-y-2 p-5">
+              {v.instructions.map((ins, i) => (
+                <div key={i} className="flex gap-2">
+                  <Input value={ins} aria-label={`Instruction ${i + 1}`} onChange={(e) => set({ instructions: v.instructions.map((x, j) => (j === i ? e.target.value : x)) })} />
+                  <Button size="icon" variant="ghost" aria-label="Remove instruction" onClick={() => set({ instructions: v.instructions.filter((_, j) => j !== i) })}><LuTrash2 className="h-4 w-4" /></Button>
+                </div>
+              ))}
+              <Button size="sm" variant="ghost" icon={<LuPlus className="h-4 w-4" />} onClick={() => set({ instructions: [...v.instructions, ''] })}>Add instruction</Button>
+            </div>
+          </Card>
+        </div>
+
+        <div className="space-y-4">
+          <Card>
+            <CardHeader title="Timing and marking" />
+            <div className="grid grid-cols-2 gap-4 p-5">
+              <div>
+                <p className="text-[13px] font-medium text-ink-2">Time limit</p>
+                <p className="mt-1.5 font-display text-2xl font-semibold tabular">{testMinutes(v)} min</p>
+                <p className="mt-1 text-[12.5px] text-ink-3">10 minutes for every test, the same for everyone.{v.kind !== 'premium' && v.questionIds.length !== QUESTIONS_PER_TEST ? ` Standard papers have ${QUESTIONS_PER_TEST} questions.` : ''}</p>
+              </div>
+              <Field label="Marks per question" error={errors.marks} hint="No negative marking">{(p) => <Input {...p} type="number" min={0.5} step={0.5} value={v.marksPerQuestion} onChange={(e) => set({ marksPerQuestion: Number(e.target.value) })} />}</Field>
+            </div>
+          </Card>
+          <Card>
+            <CardHeader title="Pricing" />
+            <div className="space-y-3 p-5">
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Price">
+                {([['free', 'Free'], ['paid', inr(paidPrice)]] as const).map(([val, label]) => (
+                  <button key={val} role="radio" aria-checked={priceMode === val} onClick={() => setPriceMode(val)}
+                    className={cn('h-10 rounded-md border text-sm font-medium', priceMode === val ? 'border-pen bg-pen-50 text-pen-700' : 'border-line-strong text-ink-2 hover:border-ink-4')}>{label}</button>
+                ))}
+              </div>
+              <p className="text-[13px] text-ink-3">{v.price ? `Open to everyone during their ${lookup.settings().trialDays}-day trial. After that, students pay ${inr(v.price)} once for unlimited attempts.` : 'Free tests have unlimited attempts for every signed-in student.'}</p>
+            </div>
+          </Card>
+          <Card className="p-5">
+            <Switch checked={v.featured} onChange={(featured) => set({ featured })} label="Feature on Explore" description="Shows in the Featured row and home page." />
+          </Card>
+        </div>
+      </div>
+
+      {picker && <QuestionPicker all={allQuestions.data ?? []} selected={v.questionIds} categoryId={v.categoryId} onClose={() => setPicker(false)} onDone={(ids) => { set({ questionIds: ids }); setPicker(false); }} />}
+      {creating && <QuestionEditor initial={blankQuestion(v.categoryId)} onClose={() => setCreating(false)} onSaved={(q) => set({ questionIds: [...v.questionIds, q.id] })} />}
+    </>
+  );
+}
+
+function QuestionPicker({ all, selected, categoryId, onClose, onDone }: { all: Question[]; selected: string[]; categoryId: string; onClose: () => void; onDone: (ids: string[]) => void }) {
+  const [ids, setIds] = useState(selected);
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState(categoryId);
+  const list = all.filter((x) => (cat === 'all' || x.categoryId === cat) && (!q || x.text.toLowerCase().includes(q.toLowerCase())));
+  return (
+    <Modal open onClose={onClose} size="lg" title="Add questions from the bank" description={`${ids.length} selected`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={() => onDone(ids)}>Use {ids.length} questions</Button></>}>
+      <div className="mb-3 flex flex-col gap-2 sm:flex-row">
+        <div className="flex-1"><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search questions" leading={<LuSearch className="h-4 w-4" />} aria-label="Search questions" /></div>
+        <div className="sm:w-52"><Select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Category"><option value="all">All categories</option>{lookup.allCategories().map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
+      </div>
+      <ul className="max-h-[50vh] divide-y divide-line overflow-y-auto rounded-lg border border-line scrollbar-thin">
+        {list.length === 0 && <li className="p-6 text-center text-sm text-ink-3">No questions match.</li>}
+        {list.map((x) => (
+          <li key={x.id} className="px-3 py-2.5">
+            <Checkbox checked={ids.includes(x.id)} onChange={(on) => setIds(on ? [...ids, x.id] : ids.filter((i) => i !== x.id))}
+              label={<span className="text-sm text-ink">{x.text}<span className="ml-2 text-[12px] text-ink-4">{questionTypeLabel[x.type]}</span></span>} />
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}

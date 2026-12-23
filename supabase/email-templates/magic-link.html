@@ -1,0 +1,12 @@
+<!-- Supabase > Authentication > Emails > Templates > "Magic link"
+     Subject: Your Medha Mitra sign-in code
+     Sent every time someone uses Continue with Google, from your SMTP sender (noreply@zetacraft.com).
+     Paste everything below this comment into the Body (Source) box. -->
+<div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1d1b33">
+  <p style="font-size:20px;font-weight:bold;margin:0 0 2px;color:#4935E8">Medha Mitra</p>
+  <p style="font-size:12px;color:#5b5873;margin:0 0 16px">from GK Khazana by Siddhanthi</p>
+  <p style="font-size:15px;margin:0 0 16px">Enter this code to finish signing in to Medha Mitra with Google:</p>
+  <p style="font-size:32px;font-weight:bold;letter-spacing:8px;background:#EDEAFF;color:#4935E8;padding:16px;text-align:center;border-radius:12px;margin:0 0 16px">{{ .Token }}</p>
+  <p style="font-size:13px;color:#5b5873;margin:0 0 8px">The code works once and expires in 1 hour.</p>
+  <p style="font-size:13px;color:#5b5873;margin:0">If this wasn’t you, ignore this email: nobody can sign in without this code. You may want to check your Google account’s security.</p>
+</div>

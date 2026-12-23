@@ -41,7 +41,7 @@ function matching(filter: string, kids: boolean, lang?: Lang): Question[] {
     && (kids
       // Kids quiz: the questions admins put in the Kids quiz; the tabs are its topics, General included.
       ? q.quizPools?.includes('kids') && (filter === 'all' || kidsTopic(q) === filter)
-      // Quiz: the questions admins put in the Regular Quiz.
+      // Quiz: the questions admins put in the Quiz.
       : q.quizPools?.includes('quiz') && (filter === 'all' || q.categoryId === filter)));
 }
 
@@ -158,7 +158,7 @@ export function GeneralQuiz({ className, kids = false }: { className?: string; k
                 {isAdmin && (
                   <p className="mt-2 text-[14px] text-ink-3">
                     Add them in <Link to="/admin/upload" className="font-semibold text-pen hover:underline">Upload papers</Link> (choose {quizName}),
-                    or tick “{kids ? 'Kids Quiz' : 'Regular Quiz'}” beside a question in the question bank.
+                    or tick “{kids ? 'Kids quiz' : 'Quiz'}” beside a question in the question bank.
                   </p>
                 )}
               </>

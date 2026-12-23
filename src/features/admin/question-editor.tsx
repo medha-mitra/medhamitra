@@ -17,8 +17,13 @@ import { POOL_NAMES, POOLS } from './question-details';
 
 export type QuestionDraft = Omit<Question, 'id' | 'createdAt' | 'published'> & { id?: string; published?: Question['published'] };
 
-/** Where a NEW question goes besides the question bank. Quizzes are ticked separately, in any combination. */
-export type QuestionTarget = 'category' | 'premium';
+/**
+ * Where a NEW question goes. Quizzes are ticked separately, in any combination.
+ * 'none' = neither kind of test: the question is only for the ticked quizzes.
+ */
+export type QuestionTarget = 'category' | 'premium' | 'none';
+/** Quiz-only questions have one correct answer (question and answer is a 'single' too). */
+const QUIZ_ONLY_TYPES: QuestionType[] = ['single', 'truefalse'];
 type QuestionLanguage = 'en' | 'bi' | 'te';
 const AR = AR_OPTIONS;
 
@@ -143,7 +148,8 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
   const tests = lookup.allTests();
   const categoryTests = tests.filter((t) => t.kind !== 'premium' && t.categoryId === q.categoryId);
   const premiumMocks = tests.filter((t) => t.kind === 'premium');
-  const typeChoices = Object.keys(questionTypeLabel) as QuestionType[];
+  const typeChoices = (Object.keys(questionTypeLabel) as QuestionType[]).filter((t) => target !== 'none' || QUIZ_ONLY_TYPES.includes(t));
+  const canBeQuizOnly = QUIZ_ONLY_TYPES.includes(q.type);
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [previewLang, setPreviewLang] = useState<Lang>('en');
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -181,6 +187,7 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
     // The same question (text, options and answer) can't be added twice.
     if (q.text.trim() && lookup.questions().some((x) => x.id !== q.id && questionKey(x) === questionKey(q))) e.text = 'This question is already in the question bank, with the same options and answer.';
     if (isNew && target === 'premium' && !testId && mockName.trim().length < 3) e.mock = 'Name the new Premium Preparation Mock (at least 3 characters), or pick an existing one.';
+    if (isNew && !inTest && target === 'none' && !q.quizPools?.length) e.where = 'Tick at least one quiz, or select Category tests or Premium Preparation Mock.';
     setErrors(e);
     if (Object.keys(e).length) { setView('edit'); return; }
     setSaving(true);
@@ -233,17 +240,22 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
       ) : (
         <div className="grid gap-5">
           {isNew && !inTest && (
-            <div role="radiogroup" aria-label="Add this question to" className="grid gap-2.5 sm:grid-cols-2">
+            <div>
+            <div role="group" aria-label="Add this question to" className="grid gap-2.5 sm:grid-cols-2">
               {([
-                ['category', 'Question bank', 'Under a category, and into a test if you pick one.', <LuLayers key="i" className="h-5 w-5" />],
+                ['category', 'Category tests', 'Into the question bank, and into a test if you pick one.', <LuLayers key="i" className="h-5 w-5" />],
                 ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'Into a Premium mock, or start a new one.', <LuCrown key="i" className="h-5 w-5" />],
               ] as const).map(([val, label, text, icon]) => (
-                <button key={val} type="button" role="radio" aria-checked={target === val} onClick={() => setTarget(val)}
+                <button key={val} type="button" aria-pressed={target === val} disabled={target === val && !canBeQuizOnly} onClick={() => setTarget(target === val ? 'none' : val)}
                   className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-3 text-left transition-colors', target === val ? (val === 'premium' ? 'border-marker' : 'border-pen') : 'border-line hover:border-line-strong')}>
                   <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', val === 'premium' ? 'bg-marker-50 text-marker-ink' : 'bg-pen-50 text-pen')}>{icon}</span>
                   <span><span className="block text-[14px] font-bold text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] text-ink-3">{text}</span></span>
                 </button>
               ))}
+            </div>
+            <p className="mt-2 text-[13px] text-ink-3">{target === 'none' ? 'Quiz only: tick one or more quizzes below. The question won’t be in any test.'
+              : canBeQuizOnly ? 'Only for a quiz? Select the highlighted box again to turn it off, then tick the quizzes below.'
+                : 'Quiz-only questions need the type Single answer, True or false, or Question and answer.'}</p>
             </div>
           )}
           <fieldset className="rounded-xl border border-line p-4">
@@ -253,8 +265,9 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
               {POOLS.map((p) => <Checkbox key={p} checked={!!q.quizPools?.includes(p)} onChange={(on) => togglePool(p, on)} label={<span className="font-semibold text-ink">{POOL_NAMES[p]}</span>} />)}
               <Checkbox checked={!!q.premium} onChange={(premium) => set({ premium })} label={<span className="inline-flex items-center gap-1 font-semibold text-ink"><LuCrown className="h-4 w-4 text-marker-ink" />Premium</span>} />
             </div>
-            {q.quizPools?.includes('today') && <p className="mt-3 text-[13px] text-ink-3">Today’s Quiz shows new questions first on the day you add them, then keeps them in the daily mix. A signed-in student never gets the same one twice.</p>}
+            {q.quizPools?.includes('today') && <p className="mt-3 text-[13px] text-ink-3">Today’s quiz shows new questions first on the day you add them, then keeps them in the daily mix. A signed-in student never gets the same one twice.</p>}
             {q.premium && <p className="mt-3 text-[13px] text-ink-3">Premium: in quizzes, only students in their free trial, students who have bought a test and lifetime logins see it. In a test, the test’s own price decides.</p>}
+            {errors.where && <p role="alert" className="mt-3 text-[13px] font-medium text-wrong">{errors.where}</p>}
           </fieldset>
           {isNew && !inTest && target === 'category' && (
             <Field label="Also add to a test" optional hint="Leave it in the question bank only, or add it to the end of a test in this category.">{(p) => (

@@ -7,7 +7,7 @@ import { cn, formatDate, OPTION_LETTERS } from '@/lib/utils';
 import { Badge } from '@/components/ui';
 import { questionTypeLabel } from '@/features/examination/question-view';
 
-export const POOL_NAMES: Record<QuizPool, string> = { quiz: 'Regular Quiz', today: 'Today’s Quiz', kids: 'Kids Quiz' };
+export const POOL_NAMES: Record<QuizPool, string> = { quiz: 'Quiz', today: 'Today’s quiz', kids: 'Kids quiz' };
 export const POOLS: QuizPool[] = ['quiz', 'today', 'kids'];
 
 /** Languages a question is complete in, plus a warning when its Telugu version is unfinished. */

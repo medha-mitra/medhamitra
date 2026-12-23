@@ -9,7 +9,7 @@ import { cn, num } from '@/lib/utils';
 import { Button, Card, CardHeader, useToast } from '@/components/ui';
 import { ScrollRow } from '@/components/scroll-row';
 
-const COLUMNS: [keyof QuestionStats, string][] = [['total', 'Total'], ['available', 'Available'], ['en', 'English'], ['te', 'Telugu'], ['premium', 'Premium'], ['quiz', 'Regular Quiz'], ['today', 'Today’s Quiz'], ['kids', 'Kids Quiz']];
+const COLUMNS: [keyof QuestionStats, string][] = [['total', 'Total'], ['available', 'Available'], ['en', 'English'], ['te', 'Telugu'], ['premium', 'Premium'], ['quiz', 'Quiz'], ['today', 'Today’s quiz'], ['kids', 'Kids quiz']];
 
 /** Questions per category and subcategory, counted from the database records on screen. */
 export function CategoryBreakdownCard({ className }: { className?: string }) {

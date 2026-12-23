@@ -15,7 +15,7 @@ const hex = (s: string): Rgb => [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2),
 const PURPLE = hex('4935e8'), INK = hex('171638'), GREY = hex('5a5976'), PALE = hex('f1effd'), LINE = hex('d9d6ea'), WHITE = hex('ffffff');
 const W = 595.28, H = 841.89, M = 48, TOP = H - 64, BOTTOM = 58, CW = W - M * 2;
 const TYPES: Record<Question['type'], string> = { single: 'Single answer', multiple: 'Multiple correct', truefalse: 'True or false', image: 'Image-based', passage: 'Passage-based', assertion: 'Assertion and reason', match: 'Match the following' };
-const POOLS = { quiz: 'Regular Quiz', today: 'Today’s Quiz', kids: 'Kids Quiz' } as const;
+const POOLS = { quiz: 'Quiz', today: 'Today’s quiz', kids: 'Kids quiz' } as const;
 
 /** Something with a height that can be drawn with its top at y. */
 type Item = { h: number; draw: (page: any, top: number) => void };

@@ -67,7 +67,7 @@ export function AdminCategoriesPage() {
                 <div className="min-w-0 flex-1 basis-48">
                   <p className="font-medium text-ink">{c.name}</p>
                   <p className="text-[13px] text-ink-3">{groupBySubcategory(c, all.filter((q) => q.categoryId === c.id)).map((g) => `${g.name} (${g.questions.length})`).join(', ') || (c.subcategories.length ? `${c.subcategories.map((s) => s.name).join(', ')}: no questions yet` : 'No subcategories')}</p>
-                  <p className="mt-0.5 text-[12.5px] text-ink-4">{st.available} available to students · {st.premium} premium · {st.today} in Today’s Quiz · {st.kids} in Kids Quiz</p>
+                  <p className="mt-0.5 text-[12.5px] text-ink-4">{st.available} available to students · {st.premium} premium · {st.today} in Today’s quiz · {st.kids} in Kids quiz</p>
                 </div>
                 <Badge tone="pen">{num(st.total)} question{st.total === 1 ? '' : 's'}</Badge><Badge tone="outline">{c.testCount} test{c.testCount === 1 ? '' : 's'}</Badge>
                 <div className="ml-auto flex gap-1">

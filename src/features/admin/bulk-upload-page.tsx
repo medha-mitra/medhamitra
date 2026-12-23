@@ -35,7 +35,7 @@ import { fileSize } from './shared';
 type Step = 'setup' | 'uploading' | 'extracting' | 'review' | 'done';
 type Picked = { name: string; size: number; text?: string };
 
-const QUIZ_NAMES: Record<QuizPool, string> = { today: 'Today’s quiz', quiz: 'the Regular Quiz', kids: 'the Kids quiz' };
+const QUIZ_NAMES: Record<QuizPool, string> = { today: 'Today’s quiz', quiz: 'the Quiz', kids: 'the Kids quiz' };
 const paperFormats = '.xlsx,.csv,.pdf,.docx,.json,.txt';
 const readable = (name: string) => /\.(csv|json|txt)$/i.test(name);
 
@@ -273,7 +273,7 @@ export function AdminBulkUploadPage() {
                 ['category', 'Category tests', 'Practice tests in a category', 'Tests', <LuLayers key="i" className="h-5 w-5" />],
                 ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'One large paid paper', 'Tests', <LuCrown key="i" className="h-5 w-5" />],
                 ['today', 'Today’s quiz', 'New ones show first today', 'Quiz', <LuCalendarDays key="i" className="h-5 w-5" />],
-                ['quiz', 'Regular Quiz', 'Question, then the answer', 'Quiz', <LuCircleDot key="i" className="h-5 w-5" />],
+                ['quiz', 'Quiz', 'Question, then the answer', 'Quiz', <LuCircleDot key="i" className="h-5 w-5" />],
                 ['kids', 'Kids quiz', 'Easy questions for children', 'Quiz', <LuSmile key="i" className="h-5 w-5" />],
               ] as const).map(([val, label, text, group, icon]) => {
                 const on = mode === val;

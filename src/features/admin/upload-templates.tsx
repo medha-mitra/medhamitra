@@ -61,7 +61,7 @@ export function TemplateModal({ answers = false, initialKind = 'all', initialLan
             add(`Telugu only/${fmt}`, await buildTemplate(k, fmt, 'te', l));
           }
         }
-        for (const pool of ['today', 'quiz', 'kids'] as const) for (const qk of ['single', 'truefalse', 'mixed'] as const) for (const lg of ['en', 'bi', 'te'] as const) {
+        for (const pool of ['today', 'quiz', 'kids'] as const) for (const qk of ['single'] as const) for (const lg of ['en', 'bi', 'te'] as const) {
           if (fmt === 'pdf' && lg !== 'en') continue;
           add(`Quizzes/${QUIZ_POOL_NAMES[pool].replace('’', '')}`, await buildQuizTemplate(fmt, lg, l, pool, qk));
         }

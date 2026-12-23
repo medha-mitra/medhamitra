@@ -10,9 +10,8 @@ import { Badge, Button, Input, Select, Textarea } from '@/components/ui';
 import { cn, OPTION_LETTERS } from '@/lib/utils';
 import { questionTypeLabel } from '@/features/examination/question-view';
 import { QUESTION_TYPES, answerLetters, fixedOptionsFor, parsePairs } from '@/lib/question-types';
-import { QUIZ_TYPES, isQuizRow, retypeQuizRow, setQuizAnswer } from '@/lib/upload-rows';
+import { isQuizRow, setQuizAnswer } from '@/lib/upload-rows';
 import { ImageUpload } from './shared';
-import { isTeluguScript } from '@/lib/lang';
 
 /** "A,C" → "A and C"; true/false shows the word. */
 export function answerLabel(r: Pick<ExtractedQuestion, 'type' | 'answer'>) {
@@ -29,7 +28,7 @@ export function RowEditor({ r, quiz, onChange, onRetype }: {
   const n = r.number;
   const fixed = !!fixedOptionsFor(r.type);
   const letters = answerLetters(r.answer);
-  const types = quiz ? QUIZ_TYPES : QUESTION_TYPES;
+  const types = QUESTION_TYPES;
   const setAnswer = (answer: string) => onChange({ answer, answerSource: answer ? 'manual' : 'missing' });
   const setOption = (k: number, v: string) => onChange({ options: r.options.map((x, j) => (j === k ? v : x)) });
   const removeOption = (k: number) => {
@@ -38,7 +37,7 @@ export function RowEditor({ r, quiz, onChange, onRetype }: {
     const answer = letters.flatMap((l) => { const i = OPTION_LETTERS.indexOf(l); return i === k ? [] : [OPTION_LETTERS[i > k ? i - 1 : i]]; }).join(',');
     onChange({ options, answer, te: r.te ? { ...r.te, options: r.te.options.filter((_, j) => j !== k) } : r.te });
   };
-  if (quiz && (isQuizRow(r) || r.type === 'truefalse')) return <QuizRowEditor r={r} onChange={onChange} />;
+  if (quiz && isQuizRow(r)) return <QuizRowEditor r={r} onChange={onChange} />;
   return (
     <div className="space-y-3">
       <div className="grid gap-2 sm:grid-cols-[220px_1fr] sm:items-center">
@@ -50,7 +49,6 @@ export function RowEditor({ r, quiz, onChange, onRetype }: {
             : r.type === 'assertion' ? 'The four standard Assertion and Reason options are filled in for you.'
               : r.type === 'multiple' ? 'Tick every correct option.'
                 : 'One correct option.'}
-          {quiz && ' Quizzes take single-answer and true-or-false questions only.'}
         </p>
       </div>
 
@@ -145,35 +143,14 @@ function RowPicture({ r, onChange }: { r: ExtractedQuestion; onChange: (patch: P
 /** A quiz question: the question and the one answer shown when time is up. No options to choose from. */
 function QuizRowEditor({ r, onChange }: { r: ExtractedQuestion; onChange: (patch: Partial<ExtractedQuestion>) => void }) {
   const n = r.number;
-  const tf = r.type === 'truefalse';
-  const lang = !r.te && isTeluguScript(r.text) ? 'te' : 'en';
   return (
     <div className="space-y-3">
-      <div className="grid gap-2 sm:grid-cols-[220px_1fr] sm:items-center">
-        <Select value={tf ? 'truefalse' : 'qa'} aria-label={`Question ${n} type`} onChange={(e) => onChange({ ...retypeQuizRow(r, e.target.value === 'truefalse', lang), answerSource: 'manual' })}>
-          <option value="qa">Question and answer</option>
-          <option value="truefalse">True or false</option>
-        </Select>
-        <p className="text-[12.5px] text-ink-3">{tf ? 'Pick whether the statement is true or false.' : 'Quizzes show the question, then this answer. No options are needed.'}</p>
-      </div>
+      <p className="text-[12.5px] text-ink-3"><b className="text-ink-2">Single answer.</b> Quizzes show the question, then this answer. No options are needed.</p>
       <Textarea rows={2} value={r.text} onChange={(e) => onChange({ text: e.target.value })} aria-label={`Question ${n} text`} />
       <RowPicture r={r} onChange={onChange} />
-      {tf ? (
-        <Select value={r.answer} aria-label={`Question ${n} answer`} aria-invalid={!r.answer || undefined} onChange={(e) => onChange({ answer: e.target.value, answerSource: e.target.value ? 'manual' : 'missing' })}>
-          <option value="">Choose the answer</option>
-          <option value="A">{r.options[0]}</option>
-          <option value="B">{r.options[1]}</option>
-        </Select>
-      ) : (
-        <Input value={r.options[0] ?? ''} placeholder="Answer, e.g. New Delhi" aria-label={`Question ${n} answer`} aria-invalid={!r.options[0]?.trim() || undefined}
+      <Input value={r.options[0] ?? ''} placeholder="Answer, e.g. New Delhi" aria-label={`Question ${n} answer`} aria-invalid={!r.options[0]?.trim() || undefined}
           onChange={(e) => onChange({ ...setQuizAnswer(e.target.value), answerSource: e.target.value.trim() ? 'manual' : 'missing' })} />
-      )}
-      {r.te && tf && (
-        <div lang="te" className="rounded-lg bg-pen-50/50 p-2.5">
-          <Textarea rows={2} value={r.te.text} placeholder="Question in Telugu" onChange={(e) => onChange({ te: { ...r.te!, text: e.target.value } })} aria-label={`Question ${n} text in Telugu`} />
-        </div>
-      )}
-      {r.te && !tf && (
+      {r.te && (
         <div lang="te" className="space-y-2 rounded-lg bg-pen-50/50 p-2.5">
           <Textarea rows={2} value={r.te.text} placeholder="Question in Telugu" onChange={(e) => onChange({ te: { ...r.te!, text: e.target.value } })} aria-label={`Question ${n} text in Telugu`} />
           <Input value={r.te.options[0] ?? ''} placeholder="Answer in Telugu" aria-label={`Question ${n} answer in Telugu`} onChange={(e) => onChange({ te: { ...r.te!, options: [e.target.value] } })} />
@@ -187,14 +164,6 @@ function QuizRowEditor({ r, onChange }: { r: ExtractedQuestion; onChange: (patch
 /** The collapsed view of an uploaded question. */
 export function RowSummary({ r, quiz = false }: { r: ExtractedQuestion; quiz?: boolean }) {
   const letters = answerLetters(r.answer);
-  if (quiz && r.type === 'truefalse') return (
-    <>
-      <p className="text-[14.5px] whitespace-pre-line font-semibold leading-snug text-ink">{r.text}</p>
-      {r.te?.text && <p lang="te" className="mt-1 whitespace-pre-line text-[14px] leading-snug text-ink-2">{r.te.text}</p>}
-      {r.imageDataUrl ? <img src={r.imageDataUrl} alt="" className="mt-2 h-16 w-24 rounded object-cover ring-1 ring-line" /> : r.image?.trim() && <Badge tone="wrong" className="mt-2">Picture needed</Badge>}
-      <p className="mt-2 text-[13.5px] text-ink-2">True or false · Answer: <b className="text-ok">{r.answer === 'A' ? r.options[0] : r.answer === 'B' ? r.options[1] : '—'}</b></p>
-    </>
-  );
   if (quiz && isQuizRow(r)) return (
     <>
       <p className="text-[14.5px] whitespace-pre-line font-semibold leading-snug text-ink">{r.text}</p>

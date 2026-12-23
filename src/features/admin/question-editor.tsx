@@ -9,7 +9,7 @@ import { AR_OPTIONS, fixedOptionsFor } from '@/lib/question-types';
 import { LEVELS, levelName } from '@/lib/sections';
 import { subcategoryOptions } from './tag-pickers';
 import { lookup, testService } from '@/services';
-import { cn, inr, OPTION_LETTERS } from '@/lib/utils';
+import { cn, OPTION_LETTERS } from '@/lib/utils';
 import { Button, Checkbox, Field, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
 import { OptionList, QuestionStem, questionTypeLabel } from '@/features/examination/question-view';
 import { ImageUpload } from './shared';
@@ -18,8 +18,6 @@ import { DestinationTiles, destinationName, inOrder, joinNames, type Destination
 
 export type QuestionDraft = Omit<Question, 'id' | 'createdAt' | 'published'> & { id?: string; published?: Question['published'] };
 
-/** Quiz-only questions have one correct answer (question and answer is a 'single' too). */
-const QUIZ_ONLY_TYPES: QuestionType[] = ['single', 'truefalse'];
 type QuestionLanguage = 'en' | 'bi' | 'te';
 const AR = AR_OPTIONS;
 
@@ -68,6 +66,15 @@ function toAnswerOnly(q: QuestionDraft): QuestionDraft {
   const k = q.options.findIndex((o) => q.correct.includes(o.id));
   return { ...q, type: 'single', options: [{ id: 'a', text: answer }], correct: answer ? ['a'] : [],
     te: q.te ? { ...q.te, options: [k >= 0 ? q.te.options[k] ?? '' : ''] } : q.te };
+}
+/**
+ * A new question turned quiz-only: always Single answer, written as the question and its answer.
+ * The answer carries over when it stands on its own (not a Match code or an Assertion option).
+ */
+function toQuizOnly(q: QuestionDraft): QuestionDraft {
+  if (q.options.length === 1) return q;
+  const keeps = q.correct.length === 1 && q.type !== 'match' && q.type !== 'assertion';
+  return { ...toAnswerOnly(keeps ? q : { ...q, correct: [] }), passage: undefined, assertion: undefined, reason: undefined, matchPairs: undefined };
 }
 /** Back to four options (a new question moved from a quiz to a test): the answer becomes option A. */
 function fromAnswerOnly(q: QuestionDraft): QuestionDraft {
@@ -142,6 +149,9 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
   const dests = inOrder([...testDests, ...(q.quizPools ?? [])]);
   /** Only a Premium mock: filed under Mixed Bag, like an uploaded premium paper. */
   const premiumOnly = dests.length === 1 && dests[0] === 'premium';
+  const isQuizOnly = (list: Destination[]) => list.length > 0 && !list.includes('category') && !list.includes('premium');
+  /** The options written before the question became quiz-only, given back if a test is ticked again. */
+  const fullForm = useRef<QuestionDraft | null>(null);
   const toggleDest = (d: Destination) => {
     const next = inOrder(dests.includes(d) ? dests.filter((x) => x !== d) : [...dests, d]);
     const only = next.length === 1 ? next[0] : null;
@@ -149,6 +159,7 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
     if (d === 'category') setTestId('');
     if (d === 'premium') setPremiumId('');
     setErrors(({ where: _, ...rest }) => rest);
+    if (isQuizOnly(next) && !isQuizOnly(dests)) fullForm.current = q.options.length > 1 ? q : null;
     setQ((x) => {
       // The same filing as Upload papers: only Premium goes under Mixed Bag, only Kids quiz under the Kids category.
       const mixed = lookup.mixedCategoryId();
@@ -156,15 +167,22 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
         : next.length && x.categoryId === KIDS_CATEGORY_ID && dests.length === 1 && dests[0] === 'kids' ? mixed : x.categoryId;
       const moved = { ...x, quizPools: next.filter((p): p is QuizPool => p !== 'category' && p !== 'premium'), categoryId, subject: categoryId === x.categoryId ? x.subject : GENERAL };
       if (categoryId !== x.categoryId) setTestId('');
-      // A test needs options to choose from.
-      return next.includes('premium') ? fromAnswerOnly(moved) : moved;
+      // Only quizzes: the question and its answer. With a test: the usual options to choose from.
+      if (isQuizOnly(next)) return toQuizOnly(moved);
+      const f = fullForm.current;
+      if (moved.options.length !== 1 || !next.length) return moved;
+      if (!f) return fromAnswerOnly(moved);
+      const sameAnswer = toQuizOnly(f).options[0].text === moved.options[0].text;
+      const te = f.te && moved.te ? { ...f.te, text: moved.te.text } : moved.te ? fromAnswerOnly(moved).te : f.te;
+      return sameAnswer ? { ...moved, te, type: f.type, options: f.options, correct: f.correct, passage: f.passage, assertion: f.assertion, reason: f.reason, matchPairs: f.matchPairs } : fromAnswerOnly(moved);
     });
   };
   const tests = lookup.allTests();
   const categoryTests = tests.filter((t) => t.kind !== 'premium' && t.categoryId === q.categoryId);
   const premiumMocks = tests.filter((t) => t.kind === 'premium');
-  const typeChoices = (Object.keys(questionTypeLabel) as QuestionType[]).filter((t) => !isNew || inTest || testDests.length > 0 || QUIZ_ONLY_TYPES.includes(t));
-  const canBeQuizOnly = QUIZ_ONLY_TYPES.includes(q.type);
+  /** A new question that goes only into quizzes: Single answer, just the question and its answer. */
+  const newQuizOnly = isNew && !inTest && isQuizOnly(dests);
+  const typeChoices = Object.keys(questionTypeLabel) as QuestionType[];
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [previewLang, setPreviewLang] = useState<Lang>('en');
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -258,10 +276,9 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
           {tiled && (
             <section>
               <h3 className="mb-2.5 text-[15px] font-bold text-ink">Where does the question go? <span className="font-medium text-ink-3">Choose one or more.</span></h3>
-              <DestinationTiles value={dests} onToggle={toggleDest} label="Where the question goes" locked={(d) => !canBeQuizOnly && testDests.length === 1 && testDests[0] === d} />
+              <DestinationTiles value={dests} onToggle={toggleDest} label="Where the question goes" />
               <p className="mt-2 text-[13px] text-ink-3">{dests.length > 0 && <>Going to <b className="text-ink">{joinNames(dests.map(destinationName))}</b>. The question is saved once. </>}
-                {!canBeQuizOnly ? 'A question of this type needs a test: quiz-only questions are Single answer, True or false, or Question and answer.'
-                  : testDests.length ? 'Select a box again to turn it off.' : dests.length ? 'It won’t be in any test.' : ''}</p>
+                {testDests.length ? 'Select a box again to turn it off.' : dests.length ? 'Quiz only: write the question and its answer, with no options. It won’t be in any test.' : ''}</p>
               {errors.where && <p role="alert" className="mt-2 text-[13px] font-medium text-wrong">{errors.where}</p>}
             </section>
           )}
@@ -316,13 +333,13 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Question type">{(p) => (
+            <Field label="Question type">{(p) => (newQuizOnly ? <Select {...p} value="single" disabled><option value="single">{questionTypeLabel.single}</option></Select> :
               <Select {...p} value={answerOnly ? 'qa' : q.type} onChange={(e) => {
                 const v = e.target.value;
                 setQ(v === 'qa' ? toAnswerOnly({ ...q, type: 'single' }) : reshape(fromAnswerOnly(q), v as QuestionType));
               }}>
                 {typeChoices.map((t) => <option key={t} value={t}>{questionTypeLabel[t]}</option>)}
-                <option value="qa">Question and answer (quizzes only)</option>
+                {!tiled && <option value="qa">Question and answer (quizzes only)</option>}
               </Select>
             )}</Field>
             {tiled && premiumOnly ? (

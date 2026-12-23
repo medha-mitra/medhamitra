@@ -22,9 +22,8 @@ import { CategoryGlyph } from '@/components/brand';
 import { AdminHeader } from '@/components/layout/admin-layout';
 import { OptionList, QuestionStem } from '@/features/examination/question-view';
 import { TemplateModal, kindName, libs, save } from './upload-templates';
-import { QUIZ_KIND_NAMES, QUIZ_POOL_NAMES, TEMPLATE_FORMATS, TEMPLATE_LANGS, buildQuizTemplate, buildTemplate, type QuizTemplateKind, type TemplateFormat, type TemplateKind, type TemplateLang } from '@/lib/templates';
+import { QUIZ_KIND_NAMES, QUIZ_POOL_NAMES, TEMPLATE_FORMATS, TEMPLATE_LANGS, buildQuizTemplate, buildTemplate, type TemplateFormat, type TemplateKind, type TemplateLang } from '@/lib/templates';
 import { QUESTION_TYPES } from '@/lib/question-types';
-import { QUIZ_TYPES } from '@/lib/upload-rows';
 import { questionTypeLabel } from '@/features/examination/question-view';
 
 type PaperLanguage = 'en' | 'bilingual' | 'te';
@@ -129,7 +128,6 @@ export function AdminBulkUploadPage() {
   const teluguOnlyPaper = paperLang === 'te';
   const tplLang: TemplateLang = paperLang === 'bilingual' ? 'bi' : paperLang;
   const tplKind: TemplateKind = paperType === 'mixed' ? 'all' : paperType;
-  const quizKind: QuizTemplateKind = paperType === 'truefalse' ? 'truefalse' : paperType === 'mixed' ? 'mixed' : 'single';
   /** Telugu only puts the paper in the Telugu category; leaving it goes back to English. */
   const setPaperLang = (l: PaperLanguage) => {
     setPaperLangState(l);
@@ -138,7 +136,7 @@ export function AdminBulkUploadPage() {
   };
   const downloadTemplate = async (format: TemplateFormat) => {
     setTplBusy(format);
-    try { save(quizOnly ? await buildQuizTemplate(format, tplLang, await libs(), pools[0], quizKind) : await buildTemplate(tplKind, format, tplLang, await libs())); }
+    try { save(quizOnly ? await buildQuizTemplate(format, tplLang, await libs(), pools[0], 'single') : await buildTemplate(tplKind, format, tplLang, await libs())); }
     catch (e) { toast({ tone: 'error', title: 'Couldn’t make the template', description: (e as Error).message }); }
     finally { setTplBusy(null); }
   };
@@ -227,7 +225,7 @@ export function AdminBulkUploadPage() {
   // Review filters (like the question bank): search, status, type; tests open and close.
   const [rf, setRf] = useState({ query: '', status: 'all' as 'all' | 'fix' | 'ready', type: 'all' as ExtractedQuestion['type'] | 'all' });
   const [closed, setClosed] = useState<Set<number>>(new Set());
-  const typeName = (t: ExtractedQuestion['type']) => (quizOnly ? (t === 'truefalse' ? 'True or false' : 'Question and answer') : questionTypeLabel[t]);
+  const typeName = (t: ExtractedQuestion['type']) => questionTypeLabel[t];
   const rowShown = (r: ExtractedQuestion) => {
     if (rf.status === 'fix' && !r.errors.length) return false;
     if (rf.status === 'ready' && r.errors.length) return false;
@@ -365,12 +363,8 @@ export function AdminBulkUploadPage() {
                   </div>
                 </div>
               {quizOnly ? (
-                <Field label="Question type in this paper" hint="Quizzes show the question, then its answer: write just the answer (no options), or True / False.">{(p) => (
-                  <Select {...p} className="select-premium" value={paperType === 'truefalse' ? 'truefalse' : paperType === 'single' ? 'single' : 'mixed'} onChange={(e) => setPaperType(e.target.value as QuestionType | 'mixed')}>
-                    <option value="single">Question and answer</option>
-                    <option value="truefalse">True or false</option>
-                    <option value="mixed">Mixed: question-and-answer and true-or-false</option>
-                  </Select>
+                <Field label="Question type in this paper" hint="Quizzes show the question, then its answer. Write each question and its answer, with no options.">{(p) => (
+                  <Select {...p} className="select-premium" value="single" disabled><option value="single">{questionTypeLabel.single}</option></Select>
                 )}</Field>
               ) : (
                 <Field label="Question type in this paper" hint={paperType === 'mixed' ? 'Each question’s type is read from the file (the Type column, or a tag like [True or false]).' : `Questions that don’t name a type are read as ${questionTypeLabel[paperType]}.`}>{(p) => (
@@ -397,7 +391,7 @@ export function AdminBulkUploadPage() {
               </div>
               <div className="tpl-panel rounded-2xl border border-pen/15 p-5">
                 <p className="text-[12.5px] font-semibold text-ink-3">Template for this paper</p>
-                <p className="mt-1 text-[15px] font-bold leading-snug text-ink" data-testid="template-for">{quizOnly ? `${joinNames(pools.map((p) => QUIZ_POOL_NAMES[p]))}: ${QUIZ_KIND_NAMES[quizKind]}` : kindName(tplKind)} · {TEMPLATE_LANGS.find((x) => x.id === tplLang)?.label}</p>
+                <p className="mt-1 text-[15px] font-bold leading-snug text-ink" data-testid="template-for">{quizOnly ? `${joinNames(pools.map((p) => QUIZ_POOL_NAMES[p]))}: ${QUIZ_KIND_NAMES.single}` : kindName(tplKind)} · {TEMPLATE_LANGS.find((x) => x.id === tplLang)?.label}</p>
                 <div className="mt-4 grid grid-cols-3 gap-2">
                 {TEMPLATE_FORMATS.map((f) => {
                   const blocked = f.id === 'pdf' && tplLang !== 'en';

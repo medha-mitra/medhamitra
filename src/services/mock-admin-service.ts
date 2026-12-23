@@ -214,7 +214,7 @@ export const adminService = {
     // Quizzes: each question has just its answer (one option, shown when time is up).
     if (opts.quiz) {
       const rows = parsed.map((raw) => {
-        const r = finishQuizRow(raw, { bilingual, lang: teluguOnly ? 'te' : 'en', defaultType: opts.defaultType });
+        const r = finishQuizRow(raw, { bilingual, lang: teluguOnly ? 'te' : 'en' });
         const answerSource: ExtractedQuestion['answerSource'] = !r.answer ? 'missing' : 'paper';
         const row = { ...r, answerSource };
         return { ...row, errors: validateRow(row, false, true, opts.lang === 'te') };

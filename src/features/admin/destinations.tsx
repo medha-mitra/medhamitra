@@ -19,10 +19,8 @@ const ORDER: Destination[] = ['category', 'premium', 'today', 'quiz', 'kids'];
 /** In the order of the boxes, whatever order they were ticked in. */
 export const inOrder = (list: Destination[]) => ORDER.filter((d) => list.includes(d));
 
-export function DestinationTiles({ value, onToggle, label, locked }: {
+export function DestinationTiles({ value, onToggle, label }: {
   value: Destination[]; onToggle: (d: Destination) => void; label: string;
-  /** A box that can't be turned off right now. */
-  locked?: (d: Destination) => boolean;
 }) {
   return (
     <div role="group" aria-label={label} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -35,8 +33,8 @@ export function DestinationTiles({ value, onToggle, label, locked }: {
       ] as const).map(([val, name, text, group, icon]) => {
         const on = value.includes(val);
         return (
-          <button key={val} type="button" role="checkbox" aria-checked={on} disabled={on && locked?.(val)} onClick={() => onToggle(val)}
-            className={cn('dest-tile group relative flex flex-row items-center gap-3 rounded-2xl border-2 p-3.5 text-left sm:flex-col sm:items-start sm:p-4 transition-[border-color,box-shadow,background-color,transform] duration-200 enabled:hover:-translate-y-0.5',
+          <button key={val} type="button" role="checkbox" aria-checked={on} onClick={() => onToggle(val)}
+            className={cn('dest-tile group relative flex flex-row items-center gap-3 rounded-2xl border-2 p-3.5 text-left sm:flex-col sm:items-start sm:p-4 transition-[border-color,box-shadow,background-color,transform] duration-200 hover:-translate-y-0.5',
               on ? (val === 'premium' ? 'border-marker bg-marker-50/60 shadow-[0_10px_24px_-14px_rgb(176_120_20/0.55)]' : 'border-pen bg-pen-50/60 shadow-[0_10px_24px_-14px_rgb(81_53_217/0.6)]') : 'border-line bg-surface hover:border-pen/35 hover:shadow-[0_8px_20px_-16px_rgb(23_22_56/0.35)]')}>
             <span className="flex shrink-0 items-center justify-between sm:w-full">
               <span className={cn('flex h-10 w-10 items-center justify-center rounded-xl', val === 'premium' ? 'bg-marker-50 text-marker-ink' : on ? 'bg-brand text-white' : 'bg-pen-50 text-pen')}>{icon}</span>

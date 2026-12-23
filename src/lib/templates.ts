@@ -330,7 +330,7 @@ export const TEMPLATES_README = [...howToFill('all'), '', ...howToFill('all', 't
 export type QuizTemplatePool = 'today' | 'quiz' | 'kids';
 export type QuizTemplateKind = 'single' | 'truefalse' | 'mixed';
 export const QUIZ_POOL_NAMES: Record<QuizTemplatePool, string> = { today: 'Today’s quiz', quiz: 'Quiz', kids: 'Kids quiz' };
-export const QUIZ_KIND_NAMES: Record<QuizTemplateKind, string> = { single: 'Question and answer', truefalse: 'True or false', mixed: 'Mixed (question and answer, true or false)' };
+export const QUIZ_KIND_NAMES: Record<QuizTemplateKind, string> = { single: 'Single answer', truefalse: 'True or false', mixed: 'Mixed (question and answer, true or false)' };
 
 interface QuizSample { kind: 'single' | 'truefalse'; question: string; answer: string; explanation: string; te: { question: string; answer: string } }
 /** Samples per quiz: simple ones for kids, general knowledge for the others. */
@@ -359,7 +359,7 @@ const quizSamples = (pool: QuizTemplatePool, kind: QuizTemplateKind) => QUIZ_SAM
 export function quizHowToFill(lang: TemplateLang = 'en', pool: QuizTemplatePool = 'quiz', kind: QuizTemplateKind = 'single'): string[] {
   return [
     `Medha Mitra ${QUIZ_POOL_NAMES[pool]} template: ${QUIZ_KIND_NAMES[kind]}${lang === 'bi' ? ', English + Telugu' : lang === 'te' ? ', Telugu only' : ', English only'}.`,
-    ...(kind !== 'truefalse' ? ['Question and answer: write each question and its answer. No options: the quiz shows the question, then the answer.'] : []),
+    ...(kind !== 'truefalse' ? ['Single answer: write each question and its answer. No options: the quiz shows the question, then the answer.'] : []),
     ...(kind !== 'single' ? ['True or false: write a statement; the answer is True or False.'] : []),
     ...(kind === 'mixed' ? ['Type column: Question and answer, or True or false.'] : []),
     ...(lang === 'bi' ? ['English + Telugu: add the question and its answer in Telugu too (Question (Telugu), Answer (Telugu)). True or false answers stay True / False.'] : []),

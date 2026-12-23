@@ -15,9 +15,6 @@ export interface ReadOptions { lang?: PaperLang; defaultType?: QuestionType | nu
 export type RawUploadRow = Omit<ExtractedQuestion, 'errors' | 'answerSource' | 'type'> & { type?: string; answerTe?: string };
 const LETTERS = 'ABCDEF';
 
-/** Quizzes show only plain one-answer questions. */
-export const QUIZ_TYPES: QuestionType[] = ['single', 'truefalse'];
-
 /** Telugu options that match the English ones (fixed ones translated, others sized to fit). */
 function teOptionsFor(type: QuestionType, options: string[], te: string[] | undefined) {
   if (type === 'truefalse') return te?.some((x) => x.trim()) ? [te[0] ?? '', te[1] ?? ''] : [...TF_OPTIONS_TE];
@@ -56,24 +53,11 @@ export function finishRow(raw: RawUploadRow, opts: ReadOptions = {}): Omit<Extra
 const TF_WORD = /^(t|true|f|false|నిజం|తప్పు|సత్యం|అసత్యం|ఒప్పు)$/i;
 
 /**
- * Quiz questions are one of two kinds: question and answer (one option, the answer), or true or false.
- * True or false comes from the Type column, the paper's type, or (in a mixed paper) an answer of True/False.
+ * Quiz-only papers have one question type: Single answer, written as the question and its answer.
+ * A true-or-false question in the file is kept as a question whose answer is True or False.
  */
-export function finishQuizRow(raw: RawUploadRow, opts: { bilingual?: boolean; lang?: PaperLang; defaultType?: QuestionType | null } = {}): Omit<ExtractedQuestion, 'errors' | 'answerSource'> {
+export function finishQuizRow(raw: RawUploadRow, opts: { bilingual?: boolean; lang?: PaperLang } = {}): Omit<ExtractedQuestion, 'errors' | 'answerSource'> {
   const written = (raw.answer ?? '').trim();
-  const named = parseType(raw.type);
-  const tf = named ? named === 'truefalse' : opts.defaultType ? opts.defaultType === 'truefalse' : TF_WORD.test(written) && !(raw.options ?? []).some((o) => o.trim() && !TF_WORD.test(o.trim()));
-  if (tf) {
-    const lang: PaperLang = opts.lang ?? 'en';
-    return {
-      number: raw.number, type: 'truefalse', text: raw.text.trim(), options: fixedOptionsFor('truefalse', lang)!, answer: parseAnswer(written, 'truefalse').slice(0, 1),
-      explanation: raw.explanation ?? '',
-      te: opts.bilingual ? { text: raw.te?.text?.trim() ?? '', options: fixedOptionsFor('truefalse', 'te')! } : undefined,
-      subject: raw.subject, difficulty: raw.difficulty,
-      image: raw.image?.trim() || undefined,
-      imageDataUrl: raw.imageDataUrl ?? (isLink(raw.image) ? raw.image!.trim() : undefined),
-    };
-  }
   const options = (raw.options ?? []).map((o) => o.trim());
   let en = written;
   let te = raw.answerTe?.trim() ?? '';
@@ -88,6 +72,14 @@ export function finishQuizRow(raw: RawUploadRow, opts: { bilingual?: boolean; la
     const parts = en.split(/\s+\/\s+/);
     if (parts.length === 2 && isTeluguScript(parts[1]) && !isTeluguScript(parts[0])) { en = parts[0]; te = parts[1]; }
   }
+  // True / False answers, written out in the paper's language (and in Telugu for a bilingual paper).
+  const isTf = parseType(raw.type) === 'truefalse';
+  const tf = isTf || (en.length > 1 && TF_WORD.test(en)) ? parseAnswer(en, 'truefalse') : '';
+  if (tf === 'A' || tf === 'B') {
+    const k = tf === 'A' ? 0 : 1;
+    en = fixedOptionsFor('truefalse', opts.lang ?? 'en')![k];
+    if (opts.bilingual) te ||= TF_OPTIONS_TE[k];
+  }
   return {
     number: raw.number, type: 'single', text: raw.text.trim(), options: [en], answer: en ? 'A' : '', explanation: raw.explanation ?? '',
     te: opts.bilingual ? { text: raw.te?.text?.trim() ?? '', options: [te] } : undefined,
@@ -95,18 +87,6 @@ export function finishQuizRow(raw: RawUploadRow, opts: { bilingual?: boolean; la
     image: raw.image?.trim() || undefined,
     imageDataUrl: raw.imageDataUrl ?? (isLink(raw.image) ? raw.image!.trim() : undefined),
   };
-}
-
-/** A quiz row switched between question-and-answer and true-or-false in the review. */
-export function retypeQuizRow(r: ExtractedQuestion, tf: boolean, lang: PaperLang = 'en'): Partial<ExtractedQuestion> {
-  if (tf) {
-    const was = (isQuizRow(r) ? r.options[0] : r.options[LETTERS.indexOf(answerLetters(r.answer)[0] ?? '')] ?? '').trim();
-    return { type: 'truefalse', options: fixedOptionsFor('truefalse', lang)!, answer: parseAnswer(was, 'truefalse').slice(0, 1),
-      te: r.te ? { ...r.te, options: fixedOptionsFor('truefalse', 'te')! } : r.te };
-  }
-  const k = LETTERS.indexOf(answerLetters(r.answer)[0] ?? '');
-  const text = k >= 0 ? r.options[k] ?? '' : '';
-  return { type: 'single', options: [text], answer: text ? 'A' : '', te: r.te ? { ...r.te, options: [k >= 0 ? r.te.options[k] ?? '' : ''] } : r.te };
 }
 
 /** A quiz row with its answer typed in the review. */
@@ -141,7 +121,6 @@ export function validateRow(row: Omit<ExtractedQuestion, 'errors'>, hasSheet = f
     if (teluguOnly && row.options[0]?.trim() && !isTeluguScript(row.options[0]) && !/^[\d\s.,:/%-]+$/.test(row.options[0])) errors.push('Telugu only: write the answer in Telugu.');
     return errors;
   }
-  if (quiz && !QUIZ_TYPES.includes(t)) errors.push('Quizzes use single-answer and true-or-false questions only. Change the type, or upload this question to a test instead.');
   if (row.text.trim().length < 8) errors.push('Question text is missing or too short.');
   else if (teluguOnly && !isTeluguScript(row.text)) errors.push('This is a Telugu-only paper: write the question in Telugu.');
   if (t === 'passage' && (row.passage ?? '').trim().length < 40) errors.push('Add the passage students will read (at least 40 characters).');

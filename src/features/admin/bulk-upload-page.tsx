@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LuFileText, LuCloudUpload, LuX, LuCircleCheck, LuCircleAlert, LuPencil, LuTrash2, LuCheck, LuInfo, LuKeyRound, LuDownload, LuEye, LuFolderTree, LuLayers, LuClock,
-  LuCrown, LuLanguages,
-  LuCalendarDays, LuCircleDot, LuSmile, LuChevronDown, LuSearch,
+  LuCrown, LuLanguages, LuChevronDown, LuSearch,
 } from 'react-icons/lu';
 import { GENERAL, type ExtractedQuestion, type Lang, type Level, type Question, type QuestionType, type QuizPool, type Test } from '@/types';
 import { LEVELS, levelName } from '@/lib/sections';
 import { TagPickers, subcategoryOptions } from './tag-pickers';
+import { DestinationTiles, destinationName, inOrder, joinNames, type Destination } from './destinations';
 import { Tabs } from '@/components/ui';
 import { navigate } from '@/app/router';
 import { adminService, lookup, testService, validateExtracted } from '@/services';
@@ -77,7 +77,8 @@ export function AdminBulkUploadPage() {
   const toast = useToast();
   const cats = lookup.allCategories();
   const [step, setStep] = useState<Step>('setup');
-  const [mode, setMode] = useState<'category' | 'premium' | QuizPool>('category');
+  /** Everywhere the questions go: tests and quizzes, in any combination. */
+  const [dests, setDests] = useState<Destination[]>(['category']);
   // English only, English + Telugu in one file, or Telugu only (Telugu category tests, taken in Telugu only).
   const [paperLang, setPaperLangState] = useState<PaperLanguage>('en');
   /** The question type in the paper: 'mixed' = each question's type comes from the file. */
@@ -85,9 +86,26 @@ export function AdminBulkUploadPage() {
   const examCats = cats.filter((c) => c.id !== KIDS_CATEGORY_ID);
   const teluguCat = examCats.find((c) => lookup.teluguOnly(c.id));
   const [target, setTarget] = useState({ categoryId: examCats[0]?.id ?? '', subject: GENERAL, difficulty: 'general' as Level });
-  const premium = mode === 'premium';
-  /** Today's quiz, Quiz or Kids quiz: questions go into that quiz, no tests are made. */
-  const quizPool: QuizPool | null = mode === 'today' || mode === 'quiz' || mode === 'kids' ? mode : null;
+  const pools = dests.filter((d): d is QuizPool => d !== 'category' && d !== 'premium');
+  const toCategory = dests.includes('category');
+  const toPremium = dests.includes('premium');
+  const hasTests = toCategory || toPremium;
+  /** Only quizzes: question-and-answer papers, and no tests are made. With a test ticked, questions need options. */
+  const quizOnly = !hasTests && pools.length > 0;
+  /** The paper's own tests are Premium mocks. With category tests ticked too, the Premium mock is one extra test. */
+  const premium = toPremium && !toCategory;
+  const extraMock = toPremium && toCategory;
+  const premiumOnly = premium && !pools.length;
+  const kidsOnly = dests.length === 1 && dests[0] === 'kids';
+  const toggleDest = (d: Destination) => {
+    const next = inOrder(dests.includes(d) ? dests.filter((x) => x !== d) : [...dests, d]);
+    const nextQuizOnly = next.length > 0 && !next.includes('category') && !next.includes('premium');
+    const nextKidsOnly = next.length === 1 && next[0] === 'kids';
+    setDests(next); setBankOnly(false);
+    if (nextQuizOnly !== quizOnly) setPaperType(nextQuizOnly ? 'single' : 'mixed');
+    // Kids quiz topics are the Kids category's own subcategories.
+    if (nextKidsOnly !== kidsOnly) setTarget((t) => ({ ...t, subject: GENERAL }));
+  };
   const [previewLang, setPreviewLang] = useState<Lang>('en');
   const [paper, setPaper] = useState<Picked | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -98,6 +116,8 @@ export function AdminBulkUploadPage() {
   const [openRows, setOpenRows] = useState<Set<number>>(new Set());
   const [perTest, setPerTest] = useState(0); // 0 = one test
   const [names, setNames] = useState<string[]>([]);
+  /** Name of the extra Premium mock ('' = the suggested name). */
+  const [mockName, setMockName] = useState('');
   const [bankOnly, setBankOnly] = useState(false);
   const [skipInvalid, setSkipInvalid] = useState(false);
   /** New tests go live straight away, so students see them in Explore (untick to keep them as drafts). */
@@ -118,15 +138,15 @@ export function AdminBulkUploadPage() {
   };
   const downloadTemplate = async (format: TemplateFormat) => {
     setTplBusy(format);
-    try { save(quizPool ? await buildQuizTemplate(format, tplLang, await libs(), quizPool, quizKind) : await buildTemplate(tplKind, format, tplLang, await libs())); }
+    try { save(quizOnly ? await buildQuizTemplate(format, tplLang, await libs(), pools[0], quizKind) : await buildTemplate(tplKind, format, tplLang, await libs())); }
     catch (e) { toast({ tone: 'error', title: 'Couldn’t make the template', description: (e as Error).message }); }
     finally { setTplBusy(null); }
   };
   const [result, setResult] = useState<{ tests: Test[]; count: number; skipped: number } | null>(null);
-  // Premium mocks are filed under Mixed Bag and listed in their own Premium section.
-  // Today's quiz has no categories, topics or levels for students: its questions are filed as Mixed Bag, General.
-  const categoryId = premium ? lookup.mixedCategoryId() : mode === 'kids' ? KIDS_CATEGORY_ID : target.categoryId;
-  const noTags = premium;
+  // Premium mocks are filed under Mixed Bag and listed in their own Premium section. Questions that also go
+  // somewhere else are filed under the category chosen here; only-Kids-quiz questions under the Kids category.
+  const categoryId = premiumOnly ? lookup.mixedCategoryId() : kidsOnly ? KIDS_CATEGORY_ID : target.categoryId;
+  const noTags = premiumOnly;
   const category = cats.find((c) => c.id === categoryId);
   const stages = ['Reading the question paper', 'Finding questions and options', 'Checking for problems'];
 
@@ -166,7 +186,7 @@ export function AdminBulkUploadPage() {
     setStage(0);
     let alive = true;
     const timers = stages.map((_, i) => setTimeout(() => alive && setStage(i + 1), 600 * (i + 1)));
-    adminService.extractPaper(paper, { lang: paperLang, quiz: !!quizPool, defaultType: paperType === 'mixed' ? null : paperType }).then(
+    adminService.extractPaper(paper, { lang: paperLang, quiz: quizOnly, defaultType: paperType === 'mixed' ? null : paperType }).then(
       ({ rows: r, simulated: sim }) => setTimeout(() => {
         if (!alive) return;
         // Every row starts with the default subcategory and level from setup (General unless changed).
@@ -188,6 +208,7 @@ export function AdminBulkUploadPage() {
     rows.forEach((r, i) => { const g = Math.floor(i / size); (out[g] ??= { index: g, rows: [] }).rows.push({ r, i }); });
     return out;
   }, [rows, perTest]);
+  const mockDefault = `Premium Preparation Mock ${lookup.premiumCount() + 1}`;
   const startNo = (premium ? lookup.premiumCount() : testService.testCountIn(categoryId)) + 1;
   const defaultName = (g: number) => premium ? `Premium Preparation Mock ${startNo + g}` : `${category?.name ?? 'Test'} Test ${startNo + g}`;
   useEffect(() => { setNames(groups.map((_, g) => defaultName(g))); }, [groups.length, categoryId, premium]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -195,18 +216,18 @@ export function AdminBulkUploadPage() {
   const update = (i: number, patch: Partial<ExtractedQuestion>) => setRows((rs) => markDuplicates(rs.map((r, j) => {
     if (j !== i) return r;
     const next = { ...r, ...patch };
-    return { ...next, errors: validateExtracted(next, false, !!quizPool, teluguOnlyPaper) };
+    return { ...next, errors: validateExtracted(next, false, quizOnly, teluguOnlyPaper) };
   }), lookup.questions()));
   // Changing a question's type reshapes its options and answer to fit the new type.
   const retype = (i: number, type: ExtractedQuestion['type']) => setRows((rs) => markDuplicates(rs.map((r, j) => {
     if (j !== i) return r;
     const next = retypeRow(r, type, teluguOnlyPaper ? 'te' : 'en');
-    return { ...next, errors: validateExtracted(next, false, !!quizPool, teluguOnlyPaper) };
+    return { ...next, errors: validateExtracted(next, false, quizOnly, teluguOnlyPaper) };
   }), lookup.questions()));
   // Review filters (like the question bank): search, status, type; tests open and close.
   const [rf, setRf] = useState({ query: '', status: 'all' as 'all' | 'fix' | 'ready', type: 'all' as ExtractedQuestion['type'] | 'all' });
   const [closed, setClosed] = useState<Set<number>>(new Set());
-  const typeName = (t: ExtractedQuestion['type']) => (quizPool ? (t === 'truefalse' ? 'True or false' : 'Question and answer') : questionTypeLabel[t]);
+  const typeName = (t: ExtractedQuestion['type']) => (quizOnly ? (t === 'truefalse' ? 'True or false' : 'Question and answer') : questionTypeLabel[t]);
   const rowShown = (r: ExtractedQuestion) => {
     if (rf.status === 'fix' && !r.errors.length) return false;
     if (rf.status === 'ready' && r.errors.length) return false;
@@ -221,14 +242,15 @@ export function AdminBulkUploadPage() {
 
   const confirmImport = async () => {
     if (invalid.length && !skipInvalid) { toast({ tone: 'error', title: `${invalid.length} questions still need fixes`, description: 'Fix them, or choose to skip them.' }); return; }
-    if (!bankOnly && !quizPool && names.some((n, g) => groups[g]?.rows.some(({ r }) => !r.errors.length) && n.trim().length < 3)) { toast({ tone: 'error', title: 'Give every test a name' }); return; }
+    if (!bankOnly && !quizOnly && names.some((n, g) => groups[g]?.rows.some(({ r }) => !r.errors.length) && n.trim().length < 3)) { toast({ tone: 'error', title: 'Give every test a name' }); return; }
+    if (!bankOnly && extraMock && mockName.trim() && mockName.trim().length < 3) { toast({ tone: 'error', title: 'Give the Premium mock a longer name' }); return; }
     setImporting(true);
     const payload = groups.map((g) => ({
       name: names[g.index] || defaultName(g.index),
-      questions: g.rows.filter(({ r }) => !r.errors.length).map(({ r }) => ({ ...toQuestion(r, categoryId), ...(quizPool ? { quizPools: [quizPool], published: { subject: r.subject || GENERAL, difficulty: r.difficulty || 'general' } } : {}) })),
+      questions: g.rows.filter(({ r }) => !r.errors.length).map(({ r }) => ({ ...toQuestion(r, categoryId), ...(pools.length ? { quizPools: pools, published: { subject: r.subject || GENERAL, difficulty: r.difficulty || 'general' } } : {}) })),
     })).filter((g) => g.questions.length);
     let res: Awaited<ReturnType<typeof testService.importPaper>>;
-    try { res = await testService.importPaper({ categoryId, premium, bankOnly: bankOnly || !!quizPool, groups: payload, quizPool: quizPool ?? undefined, publish: publishNow }); }
+    try { res = await testService.importPaper({ categoryId, premium, bankOnly: bankOnly || quizOnly, groups: payload, premiumMock: extraMock ? mockName.trim() || mockDefault : undefined, quizPools: pools, publish: publishNow }); }
     catch (e) { toast({ tone: 'error', title: 'Nothing was imported', description: (e as Error).message }); return; }
     finally { setImporting(false); }
     setResult({ tests: res.tests, count: res.questionCount, skipped: invalid.length });
@@ -238,8 +260,11 @@ export function AdminBulkUploadPage() {
   const setGroupTags = (g: number, t: { subject?: string; difficulty?: Level }) =>
     setRows((rs) => rs.map((r, i) => (groups[g]?.rows.some((x) => x.i === i) ? { ...r, ...t } : r)));
   const teMissing = paperLang === 'bilingual' ? rows.filter((r) => !r.te?.text.trim()).length : 0;
-  const reset = () => { setStep('setup'); setPaper(null); setRows([]); setResult(null); setSkipInvalid(false); setBankOnly(false); };
+  const reset = () => { setStep('setup'); setPaper(null); setRows([]); setResult(null); setSkipInvalid(false); setBankOnly(false); setMockName(''); };
   // The file is added in Set up, so there is no separate Upload step.
+  const madeTests = result ? joinNames([
+    [result.tests.filter((t) => t.kind !== 'premium').length, 'category test'] as const, [result.tests.filter((t) => t.kind === 'premium').length, 'Premium mock'] as const,
+  ].filter(([n]) => n).map(([n, w]) => `${n} ${w}${n > 1 ? 's' : ''}`)) + (result.tests.length > 1 ? ' were' : ' was') : '';
   const steps = ['Set up', 'Extract', 'Review tests', 'Import'];
   const stepIndex = { setup: 0, uploading: 1, extracting: 1, review: 2, done: 3 }[step];
 
@@ -266,34 +291,21 @@ export function AdminBulkUploadPage() {
           <section className="rounded-2xl border border-line/80 bg-surface p-5 shadow-card sm:p-6">
             <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="font-display text-[19px] font-semibold text-ink">Where do the questions go?</h2>
-              <p className="text-[13px] text-ink-3">{premium ? `Imported as a draft priced at ${inr(lookup.settings().premiumMockPrice)}, 2 marks per question.` : quizPool ? 'Quiz questions also go into the question bank.' : 'Tests are filed under the category you pick.'}</p>
+              <p className="text-[13px] text-ink-3">Choose one or more.</p>
             </div>
-            <div role="radiogroup" aria-label="Upload for" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-              {([
-                ['category', 'Category tests', 'Practice tests in a category', 'Tests', <LuLayers key="i" className="h-5 w-5" />],
-                ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'One large paid paper', 'Tests', <LuCrown key="i" className="h-5 w-5" />],
-                ['today', 'Today’s quiz', 'New ones show first today', 'Quiz', <LuCalendarDays key="i" className="h-5 w-5" />],
-                ['quiz', 'Quiz', 'Question, then the answer', 'Quiz', <LuCircleDot key="i" className="h-5 w-5" />],
-                ['kids', 'Kids quiz', 'Easy questions for children', 'Quiz', <LuSmile key="i" className="h-5 w-5" />],
-              ] as const).map(([val, label, text, group, icon]) => {
-                const on = mode === val;
-                return (
-                  <button key={val} type="button" role="radio" aria-checked={on} onClick={() => { setMode(val); setBankOnly(false); if (val !== 'category' && val !== 'premium' && !quizPool) setPaperType('single'); if ((val === 'category' || val === 'premium') && quizPool) setPaperType('mixed'); if (val === 'kids') setTarget((t) => ({ ...t, subject: GENERAL })); else if (!examCats.some((c) => c.id === target.categoryId)) setTarget((t) => ({ ...t, categoryId: examCats[0]?.id ?? '', subject: GENERAL })); }}
-                    className={cn('dest-tile group relative flex flex-row items-center gap-3 rounded-2xl border-2 p-3.5 text-left sm:flex-col sm:items-start sm:p-4 transition-[border-color,box-shadow,background-color,transform] duration-200 hover:-translate-y-0.5',
-                      on ? (val === 'premium' ? 'border-marker bg-marker-50/60 shadow-[0_10px_24px_-14px_rgb(176_120_20/0.55)]' : 'border-pen bg-pen-50/60 shadow-[0_10px_24px_-14px_rgb(81_53_217/0.6)]') : 'border-line bg-surface hover:border-pen/35 hover:shadow-[0_8px_20px_-16px_rgb(23_22_56/0.35)]')}>
-                    <span className="flex shrink-0 items-center justify-between sm:w-full">
-                      <span className={cn('flex h-10 w-10 items-center justify-center rounded-xl', val === 'premium' ? 'bg-marker-50 text-marker-ink' : on ? 'bg-brand text-white' : 'bg-pen-50 text-pen')}>{icon}</span>
-                      {on ? <span className={cn('absolute right-3 top-3 flex h-6 w-6 items-center justify-center rounded-full text-white sm:static', val === 'premium' ? 'bg-marker' : 'bg-pen')}><LuCheck className="h-3.5 w-3.5" strokeWidth={3} /></span>
-                        : <span aria-hidden className="hidden text-[11.5px] font-semibold text-ink-4 sm:inline">{group}</span>}
-                    </span>
-                    <span className="min-w-0 pr-7 sm:pr-0"><span className="block text-[15px] font-bold leading-snug text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] text-ink-3">{text}</span></span>
-                  </button>
-                );
-              })}
-            </div>
+            <DestinationTiles value={dests} onToggle={toggleDest} label="Where the questions go" />
+            <p role="status" className={cn('mt-3 text-[13px]', dests.length ? 'text-ink-3' : 'font-semibold text-wrong')}>
+              {dests.length ? <>Going to <b className="text-ink">{joinNames(dests.map(destinationName))}</b>. Tick as many as you like; select a box again to turn it off. Each question is saved once.</> : 'Tick at least one place for the questions.'}
+            </p>
+            {hasTests && pools.length > 0 && (
+              <p className="mt-3 flex gap-2 rounded-lg bg-pen-50 p-3 text-[12.5px] leading-relaxed text-ink-2">
+                <LuInfo className="mt-0.5 h-4 w-4 shrink-0 text-pen" />
+                <span>These questions go into a test too, so each one needs its options (A, B, C, D) and the answer.</span>
+              </p>
+            )}
             {!noTags && <div className="mt-5 space-y-4 border-t border-line/70 pt-5">
               {!noTags && <div className="grid gap-4 md:grid-cols-3">
-                {mode !== 'kids' && <Field label="Category" hint={teluguOnlyPaper ? 'Telugu-only questions can go into any category.' : undefined}>{(p) => (
+                {!kidsOnly && <Field label="Category" hint={teluguOnlyPaper ? 'Telugu-only questions can go into any category.' : undefined}>{(p) => (
                   <Select {...p} className="select-premium" value={target.categoryId} onChange={(e) => {
                     setTarget({ ...target, categoryId: e.target.value, subject: GENERAL });
                     if (lookup.teluguOnly(e.target.value)) setPaperLangState('te');
@@ -301,7 +313,7 @@ export function AdminBulkUploadPage() {
                     {examCats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </Select>
                 )}</Field>}
-                <Field label={mode === 'kids' ? 'Kids quiz topic' : 'Default subcategory'} hint="Applies to every question. Change any question in the review or later in the question bank.">{(p) => (
+                <Field label={kidsOnly ? 'Kids quiz topic' : 'Default subcategory'} hint="Applies to every question. Change any question in the review or later in the question bank.">{(p) => (
                   <Select {...p} className="select-premium" value={target.subject} onChange={(e) => setTarget({ ...target, subject: e.target.value })}>
                     {subcategoryOptions(categoryId).map((n) => <option key={n}>{n}</option>)}
                   </Select>
@@ -312,17 +324,18 @@ export function AdminBulkUploadPage() {
                   </Select>
                 )}</Field>
               </div>}
-              {!noTags && mode !== 'kids' && lookup.teluguOnly(target.categoryId) && (
+              {!noTags && !kidsOnly && lookup.teluguOnly(target.categoryId) && (
                 <p className="rounded-lg border border-marker/40 bg-marker-50 px-3 py-2 text-[13px] text-ink-2">
                   <strong>Telugu category:</strong> the paper’s questions and options should be in Telugu. These tests are taken in Telugu only, with no English version.
                 </p>
               )}
-              {!noTags && <p className="text-[12.5px] leading-relaxed text-ink-3">Students see questions as General until you press Publish changes in the question bank.</p>}
+              {pools.includes('kids') && !kidsOnly && <p className="text-[12.5px] leading-relaxed text-ink-3">In the Kids quiz these questions show under General. To pick a Kids quiz topic, upload them with only Kids quiz ticked.</p>}
+              {!pools.length && <p className="text-[12.5px] leading-relaxed text-ink-3">Students see questions as General until you press Publish changes in the question bank.</p>}
             </div>}
-              {category && mode !== 'today' && (
+              {category && hasTests && (
                 <div className="mt-4 flex items-center gap-3 rounded-xl bg-paper p-3">
                   {premium ? <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-marker-50 text-marker-ink"><LuCrown className="h-5 w-5" /></span> : <CategoryGlyph icon={category.icon} />}
-                  <p className="text-[13px] leading-snug text-ink-2">New tests will be named <span className="font-bold text-ink">{defaultName(0)}</span>{premium ? '' : <>, {defaultName(1).split(' ').pop()} and so on</>}. You can rename them before importing.</p>
+                  <p className="text-[13px] leading-snug text-ink-2">New tests will be named <span className="font-bold text-ink">{defaultName(0)}</span>{premium ? '' : <>, {defaultName(1).split(' ').pop()} and so on</>}{extraMock && <>, and all the questions also go into <span className="font-bold text-ink">{mockDefault}</span></>}. You can rename them before importing.</p>
                 </div>
               )}
           </section>
@@ -351,7 +364,7 @@ export function AdminBulkUploadPage() {
                     ))}
                   </div>
                 </div>
-              {quizPool ? (
+              {quizOnly ? (
                 <Field label="Question type in this paper" hint="Quizzes show the question, then its answer: write just the answer (no options), or True / False.">{(p) => (
                   <Select {...p} className="select-premium" value={paperType === 'truefalse' ? 'truefalse' : paperType === 'single' ? 'single' : 'mixed'} onChange={(e) => setPaperType(e.target.value as QuestionType | 'mixed')}>
                     <option value="single">Question and answer</option>
@@ -376,7 +389,7 @@ export function AdminBulkUploadPage() {
               {teluguOnlyPaper && (
                 <p className="flex gap-2 rounded-lg border border-marker/40 bg-marker-50 p-3 text-[12.5px] leading-relaxed text-ink-2">
                   <LuLanguages className="mt-0.5 h-4 w-4 shrink-0 text-marker-ink" />
-                  <span>{quizPool
+                  <span>{quizOnly
                     ? <>Write each question and its answer in Telugu. Everything else stays as in the template, in English: column names, Type, <b>Answer:</b>, True / False and Explanation.</>
                     : <>Write each question and its options in Telugu. Everything else stays as in the template, in English: column names, Type, <b>Answer:</b> B, True / False and <b>Explanation:</b>.</>}</span>
                 </p>
@@ -384,7 +397,7 @@ export function AdminBulkUploadPage() {
               </div>
               <div className="tpl-panel rounded-2xl border border-pen/15 p-5">
                 <p className="text-[12.5px] font-semibold text-ink-3">Template for this paper</p>
-                <p className="mt-1 text-[15px] font-bold leading-snug text-ink" data-testid="template-for">{quizPool ? `${QUIZ_POOL_NAMES[quizPool]}: ${QUIZ_KIND_NAMES[quizKind]}` : kindName(tplKind)} · {TEMPLATE_LANGS.find((x) => x.id === tplLang)?.label}</p>
+                <p className="mt-1 text-[15px] font-bold leading-snug text-ink" data-testid="template-for">{quizOnly ? `${joinNames(pools.map((p) => QUIZ_POOL_NAMES[p]))}: ${QUIZ_KIND_NAMES[quizKind]}` : kindName(tplKind)} · {TEMPLATE_LANGS.find((x) => x.id === tplLang)?.label}</p>
                 <div className="mt-4 grid grid-cols-3 gap-2">
                 {TEMPLATE_FORMATS.map((f) => {
                   const blocked = f.id === 'pdf' && tplLang !== 'en';
@@ -398,7 +411,7 @@ export function AdminBulkUploadPage() {
                 })}
                 </div>
                 {tplLang !== 'en' && <p className="mt-3 text-[12px] text-ink-3">PDF is English only. For Telugu use Word, Excel, CSV, JSON or text.</p>}
-                {!quizPool && <button type="button" onClick={() => setTemplate('paper')} className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-bold text-pen hover:underline"><LuDownload className="h-3.5 w-3.5" />All types and languages</button>}
+                {!quizOnly && <button type="button" onClick={() => setTemplate('paper')} className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-bold text-pen hover:underline"><LuDownload className="h-3.5 w-3.5" />All types and languages</button>}
               </div>
             </div>
           </section>
@@ -411,7 +424,7 @@ export function AdminBulkUploadPage() {
                   onFile={(f) => pick('paper', f)} onClear={() => setPaper(null)} onTemplate={() => setTemplate('paper')} icon={<LuFileText className="h-5 w-5" />} />
               <div className="mt-4 flex flex-wrap gap-2 text-[12.5px]">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-paper px-3 py-1.5 text-ink-2"><LuClock className="h-3.5 w-3.5 text-pen" />10 minutes per test, set automatically</span>
-                {!quizPool && <span className="inline-flex items-center gap-1.5 rounded-full bg-paper px-3 py-1.5 text-ink-2"><LuLayers className="h-3.5 w-3.5 text-pen" />Split into tests of {QUESTIONS_PER_TEST} questions</span>}
+                {hasTests && <span className="inline-flex items-center gap-1.5 rounded-full bg-paper px-3 py-1.5 text-ink-2"><LuLayers className="h-3.5 w-3.5 text-pen" />Split into tests of {QUESTIONS_PER_TEST} questions</span>}
               </div>
               {fileError && <p className="mt-4 flex items-center gap-2 rounded-xl bg-wrong-50 p-3 text-sm text-wrong"><LuCircleAlert className="h-4 w-4" />{fileError}</p>}
               <details className="group mt-4 rounded-xl border border-line bg-paper/60 px-4 py-3 text-[13px] leading-relaxed text-ink-2">
@@ -420,8 +433,8 @@ export function AdminBulkUploadPage() {
               </details>
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-4 sm:px-6">
-              <p className="hidden text-[13px] text-ink-3 sm:block">{paper ? 'Next, you’ll check every question before it’s saved.' : 'Add the question paper to continue.'}</p>
-              <Button variant="brand" size="lg" className="w-full sm:w-auto" disabled={!paper} onClick={() => setStep('uploading')} icon={<LuCloudUpload className="h-4 w-4" />}>Upload and preview</Button>
+              <p className="hidden text-[13px] text-ink-3 sm:block">{!dests.length ? 'Tick at least one place for the questions to continue.' : paper ? 'Next, you’ll check every question before it’s saved.' : 'Add the question paper to continue.'}</p>
+              <Button variant="brand" size="lg" className="w-full sm:w-auto" disabled={!paper || !dests.length} onClick={() => setStep('uploading')} icon={<LuCloudUpload className="h-4 w-4" />}>Upload and preview</Button>
             </div>
           </section>
         </div>
@@ -458,10 +471,10 @@ export function AdminBulkUploadPage() {
             <section className="review-hero rounded-2xl border border-pen/15 p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-semibold text-ink-3">{premium ? 'Premium Preparation Mock' : quizPool ? QUIZ_NAMES[quizPool] : category?.name}</p>
+                  <p className="text-[12.5px] font-semibold text-ink-3">{joinNames(dests.map(destinationName))}</p>
                   <h2 className="mt-0.5 font-display text-[22px] font-semibold leading-tight text-ink"><span className="tabular">{rows.length}</span> questions from <span className="break-all">{paper?.name}</span></h2>
                 </div>
-                {!quizPool && <div className="flex items-center gap-2">
+                {!quizOnly && <div className="flex items-center gap-2">
                   <label htmlFor="per-test" className="text-[13px] font-semibold text-ink-2">Split into</label>
                   <div className="w-44"><Select id="per-test" className="select-premium" value={perTest} onChange={(e) => setPerTest(Number(e.target.value))}>
                     <option value={0}>One test</option>
@@ -472,10 +485,10 @@ export function AdminBulkUploadPage() {
               <div className="mt-4 flex flex-wrap gap-2">
                 <button type="button" onClick={() => setRf({ ...rf, status: rf.status === 'ready' ? 'all' : 'ready' })} className={cn('stat-chip', rf.status === 'ready' && 'is-on')}><LuCircleCheck className="h-4 w-4 text-ok" /><b className="tabular">{valid.length}</b> ready</button>
                 {invalid.length > 0 && <button type="button" onClick={() => setRf({ ...rf, status: rf.status === 'fix' ? 'all' : 'fix' })} className={cn('stat-chip is-bad', rf.status === 'fix' && 'is-on')}><LuCircleAlert className="h-4 w-4 text-wrong" /><b className="tabular">{invalid.length}</b> need fixes</button>}
-                {premium && <Badge tone="marker"><LuCrown className="h-3 w-3" />Premium mock</Badge>}
+                {toPremium && <Badge tone="marker"><LuCrown className="h-3 w-3" />Premium mock</Badge>}
                 {paperLang === 'bilingual' && <Badge tone={teMissing ? 'neutral' : 'right'}><LuLanguages className="h-3 w-3" />{teMissing ? `Telugu missing on ${teMissing}` : 'Telugu on every question'}</Badge>}
                 {paperLang === 'te' && <Badge tone="right"><LuLanguages className="h-3 w-3" />Telugu only</Badge>}
-                {quizPool && <Badge tone="pen">{QUIZ_NAMES[quizPool]}</Badge>}
+                {pools.map((p) => <Badge key={p} tone="pen">{destinationName(p)}</Badge>)}
               </div>
             </section>
 
@@ -532,14 +545,14 @@ export function AdminBulkUploadPage() {
                           <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sunken text-[12.5px] font-bold tabular text-ink-2">{r.number}</span>
                           <div className="min-w-0 flex-1">
                             {open
-                              ? <RowEditor r={r} quiz={!!quizPool} onChange={(patch) => update(i, patch)} onRetype={(t) => retype(i, t)} />
-                              : <RowSummary r={r} quiz={!!quizPool} />}
+                              ? <RowEditor r={r} quiz={quizOnly} onChange={(patch) => update(i, patch)} onRetype={(t) => retype(i, t)} />
+                              : <RowSummary r={r} quiz={quizOnly} />}
                             <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
                               {!noTags && <TagPickers categoryId={categoryId} subject={r.subject ?? GENERAL} difficulty={r.difficulty ?? 'general'} label={`question ${r.number}`}
                                 onChange={(t) => setRows((rs) => rs.map((x, j) => (j === i ? { ...x, ...t } : x)))} />}
                               {r.te && !r.te.text.trim() && <Badge tone="outline">Telugu missing</Badge>}
                               {r.answer && <Badge tone={r.answerSource === 'manual' ? 'violet' : 'neutral'}>
-                                {quizPool && r.options.length === 1 ? 'Answer' : `Answer ${answerLabel(r)}`} {r.answerSource === 'manual' ? 'set by you' : 'from paper'}
+                                {quizOnly && r.options.length === 1 ? 'Answer' : `Answer ${answerLabel(r)}`} {r.answerSource === 'manual' ? 'set by you' : 'from paper'}
                               </Badge>}
                               {r.errors.map((e) => <span key={e} className="inline-flex items-center gap-1 font-semibold text-wrong"><LuCircleAlert className="h-3.5 w-3.5" />{e}</span>)}
                             </div>
@@ -567,16 +580,19 @@ export function AdminBulkUploadPage() {
               <div className="space-y-4 p-5">
                 <div className="flex items-center gap-3 rounded-xl bg-paper p-3">
                   {category && <CategoryGlyph icon={category.icon} />}
-                  <div className="min-w-0 text-[13px]"><p className="font-bold text-ink">{premium ? 'Premium Preparation Mock' : quizPool === 'kids' ? 'Kids quiz' : category?.name}</p><p className="text-ink-3">{premium ? `${inr(lookup.settings().premiumMockPrice)}, draft` : 'Sorting saves as a draft until you publish'}</p></div>
+                  <div className="min-w-0 text-[13px]"><p className="font-bold text-ink">{kidsOnly ? 'Kids quiz' : category?.name}</p><p className="text-ink-3">{premiumOnly ? 'Premium mocks are filed here' : pools.length ? 'The questions are filed here' : 'Sorting saves as a draft until you publish'}</p></div>
                   <Button size="sm" variant="ghost" className="ml-auto" icon={<LuFolderTree className="h-4 w-4" />} onClick={() => setStep('setup')}>Change</Button>
                 </div>
-                {quizPool ? (
+                {pools.length > 0 && (
                   <p className="rounded-xl border border-pen/30 bg-pen-50/60 p-3 text-[13px] text-ink-2">
-                    <span className="block font-bold text-ink">Adds to {QUIZ_NAMES[quizPool]}</span>
-                    {quizPool === 'today' ? 'They show first today, then join the daily mix. A signed-in student never gets a question they’ve already answered.' : 'They appear in the quiz straight away, with the answer shown after 10 seconds.'} They also go into the question bank.
+                    <span className="block font-bold text-ink">Adds to {joinNames(pools.map((p) => QUIZ_NAMES[p]))}</span>
+                    {pools.includes('today') && 'In Today’s quiz they show first today, then join the daily mix. A signed-in student never gets a question they’ve already answered. '}
+                    {pools.some((p) => p !== 'today') && `In ${joinNames(pools.filter((p) => p !== 'today').map((p) => QUIZ_NAMES[p]))} they appear straight away, with the answer shown after 10 seconds. `}
+                    They also go into the question bank.
                   </p>
-                ) : <div className="space-y-2" role="radiogroup" aria-label="Import as">
-                  {[[false, `Create ${groups.length} ${publishNow ? '' : 'draft '}test${groups.length > 1 ? 's' : ''}`, 'Questions also go into the question bank.'], [true, 'Question bank only', 'Add questions without creating tests.']].map(([val, label, text]) => (
+                )}
+                {!quizOnly && <div className="space-y-2" role="radiogroup" aria-label="Import as">
+                  {[[false, `Create ${groups.length} ${publishNow ? '' : 'draft '}${premium ? 'Premium mock' : 'test'}${groups.length > 1 ? 's' : ''}${extraMock ? ' and 1 Premium mock' : ''}`, 'Questions also go into the question bank.'], [true, pools.length ? 'No tests' : 'Question bank only', pools.length ? 'Add to the quizzes and the question bank only.' : 'Add questions without creating tests.']].map(([val, label, text]) => (
                     <button key={String(val)} role="radio" aria-checked={bankOnly === val} onClick={() => setBankOnly(val as boolean)}
                       className={cn('flex w-full items-start gap-3 rounded-xl border p-3 text-left', bankOnly === val ? 'border-pen bg-pen-50/60' : 'border-line hover:border-line-strong')}>
                       <span className={cn('mt-0.5 flex h-4 w-4 items-center justify-center rounded-full border-[1.5px]', bankOnly === val ? 'border-pen' : 'border-ink-4')}>{bankOnly === val && <span className="h-2 w-2 rounded-full bg-pen" />}</span>
@@ -584,8 +600,13 @@ export function AdminBulkUploadPage() {
                     </button>
                   ))}
                 </div>}
+                {extraMock && !bankOnly && (
+                  <Field label="Name of the Premium mock" hint={`One mock with every question, priced at ${inr(lookup.settings().premiumMockPrice)}.`}>{(p) => (
+                    <Input {...p} value={mockName} placeholder={mockDefault} onChange={(e) => setMockName(e.target.value)} />
+                  )}</Field>
+                )}
                 {invalid.length > 0 && <Checkbox checked={skipInvalid} onChange={setSkipInvalid} label={`Skip the ${invalid.length} questions that need fixes`} />}
-                {!bankOnly && !quizPool && <Checkbox checked={publishNow} onChange={setPublishNow} label="Publish the tests now, so students see them in Explore" />}
+                {!bankOnly && !quizOnly && <Checkbox checked={publishNow} onChange={setPublishNow} label="Publish the tests now, so students see them in Explore" />}
                 <Button block size="lg" variant="brand" loading={importing} disabled={valid.length === 0} onClick={confirmImport}>Import {valid.length} questions</Button>
                 <Button block variant="ghost" onClick={reset}>Start over</Button>
               </div>
@@ -598,16 +619,16 @@ export function AdminBulkUploadPage() {
         <Card className="mx-auto max-w-xl p-8">
           <div className="text-center">
             <span className="mx-auto flex h-14 w-14 animate-fill items-center justify-center rounded-full bg-ok text-white"><LuCircleCheck className="h-7 w-7" /></span>
-            <h2 className="mt-5 font-display text-2xl font-semibold">{quizPool ? `${result.count} questions added to ${QUIZ_NAMES[quizPool]}` : `${result.count} questions imported`}</h2>
+            <h2 className="mt-5 font-display text-2xl font-semibold">{pools.length ? `${result.count} questions added to ${joinNames(pools.map((p) => QUIZ_NAMES[p]))}` : `${result.count} questions imported`}</h2>
             <p className="mt-2 text-ink-3">
               {result.skipped ? `${result.skipped} questions with problems were skipped. ` : ''}
               {result.tests.length
                 ? result.tests[0].status === 'published'
-                  ? `${result.tests.length} ${premium ? 'premium mock' : 'test'}${result.tests.length > 1 ? 's were' : ' was'} published${premium ? '' : ` under ${category?.name}`}. Students can find ${result.tests.length > 1 ? 'them' : 'it'} in Explore now.`
-                  : `${result.tests.length} draft ${premium ? 'premium mock' : 'test'}${result.tests.length > 1 ? 's were' : ' was'} created${premium ? '' : ` under ${category?.name}`}. Review, price and publish ${result.tests.length > 1 ? 'them' : 'it'} when ready.`
+                  ? `${madeTests} published${toCategory ? ` (category tests are under ${category?.name})` : ''}. Students can find ${result.tests.length > 1 ? 'them' : 'it'} in Explore now.`
+                  : `${madeTests} created as ${result.tests.length > 1 ? 'drafts' : 'a draft'}${toCategory ? ` (category tests are under ${category?.name})` : ''}. Review, price and publish ${result.tests.length > 1 ? 'them' : 'it'} when ready.`
                 : 'They’re in the question bank, ready to add to any test.'}
-              {!premium && !quizPool && ' Subcategories and levels are saved as drafts: publish them from the question bank.'}
-              {quizPool && ' You can edit or remove them in the question bank.'}
+              {!premium && !pools.length && ' Subcategories and levels are saved as drafts: publish them from the question bank.'}
+              {pools.length > 0 && ' You can edit or remove them in the question bank.'}
             </p>
           </div>
           {result.tests.length > 0 && (
@@ -622,7 +643,7 @@ export function AdminBulkUploadPage() {
             </ul>
           )}
           <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
-            <Button variant="secondary" onClick={() => navigate(result.tests.length ? '/admin/tests' : quizPool ? ({ today: '/quiz', quiz: '/play', kids: '/kids' } as const)[quizPool] : '/admin/questions')}>{result.tests.length ? 'Go to tests' : quizPool ? `Open ${QUIZ_NAMES[quizPool]}` : 'Open question bank'}</Button>
+            <Button variant="secondary" onClick={() => navigate(result.tests.length ? '/admin/tests' : pools.length ? ({ today: '/quiz', quiz: '/play', kids: '/kids' } as const)[pools[0]] : '/admin/questions')}>{result.tests.length ? 'Go to tests' : pools.length ? `Open ${QUIZ_NAMES[pools[0]]}` : 'Open question bank'}</Button>
             <Button onClick={reset}>Upload another paper</Button>
           </div>
         </Card>

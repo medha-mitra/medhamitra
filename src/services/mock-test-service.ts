@@ -331,13 +331,16 @@ export const testService = {
 
   /**
    * Imports an uploaded paper: adds every question to the bank and, unless
-   * bankOnly, creates one draft test per group under the chosen category.
+   * bankOnly, creates one test per group: category tests under the chosen category, or Premium mocks.
+   * The same questions can also go into one Premium mock and into any quizzes; each is saved once.
    */
   async importPaper(input: {
     categoryId: string; bankOnly: boolean; premium?: boolean;
     groups: { name: string; questions: NewQuestion[] }[];
-    /** Quiz uploads: the questions go into Today's quiz, the Quiz or the Kids quiz (no tests). */
-    quizPool?: 'today' | 'quiz' | 'kids';
+    /** Beside the category tests: one Premium mock with this name, holding every question. */
+    premiumMock?: string;
+    /** The quizzes the questions carry in quizPools (used for the activity note). */
+    quizPools?: QuizPool[];
     /** Publish the new tests now, so students see them straight away (otherwise they are drafts). */
     publish?: boolean;
   }): Promise<{ tests: Test[]; questionCount: number }> {
@@ -345,23 +348,29 @@ export const testService = {
     const now = new Date().toISOString();
     const s = db.read();
     const created = input.groups.map((g) => ({ name: g.name.trim(), questions: g.questions.map((q) => withDefaults(q, uid('q'), now)) }));
-    const tests: Test[] = input.bankOnly ? [] : created.map((g) => ({
-      id: uid('t'), title: g.name, categoryId: input.categoryId, subject: GENERAL,
-      kind: input.premium ? 'premium' : 'standard',
-      description: input.premium
+    const testOf = (g: { name: string; questions: Question[] }, premium: boolean): Test => ({
+      // Premium mocks are filed under Mixed Bag, whatever category their questions are in.
+      id: uid('t'), title: g.name, categoryId: premium ? lookupMixedCategoryId() : input.categoryId, subject: GENERAL,
+      kind: premium ? 'premium' : 'standard',
+      description: premium
         ? `Premium Preparation Mock: ${g.questions.length} questions, timed and marked like the real exam.`
         : `${g.questions.length} questions imported from an uploaded paper.`,
       questionIds: g.questions.map((q) => q.id), difficulty: 'medium',
-      marksPerQuestion: 1, price: input.premium ? s.settings.premiumMockPrice : 0,
-      status: input.publish ? 'published' : 'draft', featured: !!input.premium, attempts: 0, rating: 0, createdAt: now,
+      marksPerQuestion: 1, price: premium ? s.settings.premiumMockPrice : 0,
+      status: input.publish ? 'published' : 'draft', featured: premium, attempts: 0, rating: 0, createdAt: now,
       instructions: DEFAULT_INSTRUCTIONS,
-    }));
+    });
+    const tests: Test[] = input.bankOnly ? [] : [
+      ...created.map((g) => testOf(g, !!input.premium)),
+      ...(input.premiumMock ? [testOf({ name: input.premiumMock.trim(), questions: created.flatMap((g) => g.questions) }, true)] : []),
+    ];
+    const quizNames = (input.quizPools ?? []).map((p) => ({ today: 'Today’s quiz', quiz: 'the Quiz', kids: 'the Kids quiz' })[p]).join(', ');
     const count = created.reduce((n, g) => n + g.questions.length, 0);
     await live.save((d) => ({
       ...d,
       questions: [...created.flatMap((g) => g.questions), ...d.questions],
       tests: [...tests, ...d.tests],
-      activity: [{ id: uid('ac'), kind: 'upload', text: `${count} questions ${input.quizPool ? `added to ${({ today: 'Today’s quiz', quiz: 'the Quiz', kids: 'the Kids quiz' })[input.quizPool]}` : 'imported'}${tests.length ? ` into ${tests.length} ${input.publish ? 'published' : 'draft'} test${tests.length > 1 ? 's' : ''}` : ''}`, at: now }, ...d.activity],
+      activity: [{ id: uid('ac'), kind: 'upload', text: `${count} questions ${quizNames ? `added to ${quizNames}` : 'imported'}${tests.length ? `${quizNames ? ' and' : ''} into ${tests.length} ${input.publish ? 'published' : 'draft'} test${tests.length > 1 ? 's' : ''}` : ''}`, at: now }, ...d.activity],
     }));
     return { tests, questionCount: count };
   },

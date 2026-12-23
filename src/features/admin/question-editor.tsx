@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { LuPlus, LuTrash2, LuEye, LuPencil, LuLanguages, LuLayers, LuCrown } from 'react-icons/lu';
+import { LuPlus, LuTrash2, LuEye, LuPencil, LuLanguages, LuCrown } from 'react-icons/lu';
 import { GENERAL, type Lang, type Level, type Question, type QuestionType, type QuizPool, type TeluguText } from '@/types';
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
 import { hasTelugu, inLanguage, isTeluguScript, langCounts } from '@/lib/lang';
@@ -14,14 +14,10 @@ import { Button, Checkbox, Field, Input, Modal, Select, Tabs, Textarea, useToast
 import { OptionList, QuestionStem, questionTypeLabel } from '@/features/examination/question-view';
 import { ImageUpload } from './shared';
 import { POOL_NAMES, POOLS } from './question-details';
+import { DestinationTiles, destinationName, inOrder, joinNames, type Destination } from './destinations';
 
 export type QuestionDraft = Omit<Question, 'id' | 'createdAt' | 'published'> & { id?: string; published?: Question['published'] };
 
-/**
- * Where a NEW question goes. Quizzes are ticked separately, in any combination.
- * 'none' = neither kind of test: the question is only for the ticked quizzes.
- */
-export type QuestionTarget = 'category' | 'premium' | 'none';
 /** Quiz-only questions have one correct answer (question and answer is a 'single' too). */
 const QUIZ_ONLY_TYPES: QuestionType[] = ['single', 'truefalse'];
 type QuestionLanguage = 'en' | 'bi' | 'te';
@@ -115,12 +111,10 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
   const toast = useToast();
   const isNew = !initial.id;
   const examCats = lookup.categories();
-  const placed = (d: QuestionDraft, t: QuestionTarget): QuestionDraft => {
-    // Premium mocks are filed under Mixed Bag, like uploaded premium papers. A test needs options to choose from.
-    const mixed = lookup.mixedCategoryId();
-    return t === 'premium' ? fromAnswerOnly({ ...d, categoryId: mixed, subject: d.categoryId === mixed ? d.subject : GENERAL }) : d;
-  };
-  const [target, setTargetState] = useState<QuestionTarget>('category');
+  /** The kinds of test a NEW question goes to; its quizzes are the question's own quizPools. */
+  const [testDests, setTestDests] = useState<('category' | 'premium')[]>(['category']);
+  const toCategory = testDests.includes('category');
+  const toPremium = testDests.includes('premium');
   /**
    * The question's language: English only, English + Telugu (a Telugu version students can switch to),
    * or Telugu only (written in Telugu, no English). The Telugu category is always Telugu only.
@@ -143,12 +137,33 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
   };
   // Category tests: '' = question bank only. Premium: '' = start a new Premium mock (needs a name).
   const [testId, setTestId] = useState('');
+  const [premiumId, setPremiumId] = useState('');
   const [mockName, setMockName] = useState('');
-  const setTarget = (t: QuestionTarget) => { setTargetState(t); setTestId(''); setQ((d) => placed(d, t)); };
+  const dests = inOrder([...testDests, ...(q.quizPools ?? [])]);
+  /** Only a Premium mock: filed under Mixed Bag, like an uploaded premium paper. */
+  const premiumOnly = dests.length === 1 && dests[0] === 'premium';
+  const toggleDest = (d: Destination) => {
+    const next = inOrder(dests.includes(d) ? dests.filter((x) => x !== d) : [...dests, d]);
+    const only = next.length === 1 ? next[0] : null;
+    setTestDests(next.filter((x): x is 'category' | 'premium' => x === 'category' || x === 'premium'));
+    if (d === 'category') setTestId('');
+    if (d === 'premium') setPremiumId('');
+    setErrors(({ where: _, ...rest }) => rest);
+    setQ((x) => {
+      // The same filing as Upload papers: only Premium goes under Mixed Bag, only Kids quiz under the Kids category.
+      const mixed = lookup.mixedCategoryId();
+      const categoryId = only === 'premium' ? mixed : only === 'kids' ? KIDS_CATEGORY_ID
+        : next.length && x.categoryId === KIDS_CATEGORY_ID && dests.length === 1 && dests[0] === 'kids' ? mixed : x.categoryId;
+      const moved = { ...x, quizPools: next.filter((p): p is QuizPool => p !== 'category' && p !== 'premium'), categoryId, subject: categoryId === x.categoryId ? x.subject : GENERAL };
+      if (categoryId !== x.categoryId) setTestId('');
+      // A test needs options to choose from.
+      return next.includes('premium') ? fromAnswerOnly(moved) : moved;
+    });
+  };
   const tests = lookup.allTests();
   const categoryTests = tests.filter((t) => t.kind !== 'premium' && t.categoryId === q.categoryId);
   const premiumMocks = tests.filter((t) => t.kind === 'premium');
-  const typeChoices = (Object.keys(questionTypeLabel) as QuestionType[]).filter((t) => target !== 'none' || QUIZ_ONLY_TYPES.includes(t));
+  const typeChoices = (Object.keys(questionTypeLabel) as QuestionType[]).filter((t) => !isNew || inTest || testDests.length > 0 || QUIZ_ONLY_TYPES.includes(t));
   const canBeQuizOnly = QUIZ_ONLY_TYPES.includes(q.type);
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [previewLang, setPreviewLang] = useState<Lang>('en');
@@ -182,12 +197,12 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
     if (!lookup.category(q.categoryId)) e.category = 'Choose a category.';
     else if (!subcategoryOptions(q.categoryId).includes(q.subject)) e.subject = 'That subcategory isn’t in this category. Choose another.';
     if (!teluguOnly && isTeluguScript(q.text)) e.text = 'This question is written in Telugu. Choose “Telugu only”, or write the English question here.';
-    if (answerOnly && isNew && (testId || target === 'premium')) e.correct = 'A test needs options to choose from. Pick another question type, or leave it out of the test.';
+    if (answerOnly && isNew && ((toCategory && testId) || toPremium)) e.correct = 'A test needs options to choose from. Pick another question type, or leave it out of the test.';
     if (teluguOnly && q.text.trim() && !isTeluguScript(q.text)) e.text = 'Telugu only: write the question in Telugu.';
     // The same question (text, options and answer) can't be added twice.
     if (q.text.trim() && lookup.questions().some((x) => x.id !== q.id && questionKey(x) === questionKey(q))) e.text = 'This question is already in the question bank, with the same options and answer.';
-    if (isNew && target === 'premium' && !testId && mockName.trim().length < 3) e.mock = 'Name the new Premium Preparation Mock (at least 3 characters), or pick an existing one.';
-    if (isNew && !inTest && target === 'none' && !q.quizPools?.length) e.where = 'Tick at least one quiz, or select Category tests or Premium Preparation Mock.';
+    if (isNew && toPremium && !premiumId && mockName.trim().length < 3) e.mock = 'Name the new Premium Preparation Mock (at least 3 characters), or pick an existing one.';
+    if (isNew && !inTest && !dests.length) e.where = 'Choose at least one place for the question.';
     setErrors(e);
     if (Object.keys(e).length) { setView('edit'); return; }
     setSaving(true);
@@ -195,15 +210,14 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
       // Questions that go straight into a quiz are shown there under their topic at once.
       const input = isNew && q.quizPools?.length ? { ...final, published: { subject: final.subject, difficulty: final.difficulty } } : final;
       const saved = await testService.saveQuestion(input);
-      let where = '';
-      if (isNew && target === 'category' && testId) {
-        const t = await testService.addQuestionToTest(testId, saved.id); where = ` and added to ${t.title}`;
-      } else if (isNew && target === 'premium') {
-        const t = testId ? await testService.addQuestionToTest(testId, saved.id) : await testService.createPremiumMock(mockName, saved.id);
-        where = testId ? ` and added to ${t.title}` : ` in a new draft Premium mock, ${t.title}`;
+      const places: string[] = [];
+      if (isNew && toCategory && testId) places.push((await testService.addQuestionToTest(testId, saved.id)).title);
+      if (isNew && toPremium) {
+        places.push(premiumId ? (await testService.addQuestionToTest(premiumId, saved.id)).title
+          : `${(await testService.createPremiumMock(mockName, saved.id)).title} (new draft Premium mock)`);
       }
-      const pools = POOLS.filter((p) => q.quizPools?.includes(p)).map((p) => POOL_NAMES[p]);
-      if (isNew && pools.length) where += `${where ? ', and' : ' and'} added to ${pools.join(', ')}`;
+      if (isNew) places.push(...POOLS.filter((p) => q.quizPools?.includes(p)).map((p) => POOL_NAMES[p]));
+      const where = places.length ? ` and added to ${joinNames(places)}` : '';
       toast({ tone: 'success', title: q.id ? 'Question saved' : `Question created${where}` });
       onSaved?.(saved);
       onClose();
@@ -215,6 +229,8 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
   };
 
   const previewQ = { ...withFixedTelugu({ ...q, te: teluguOnly || langChoice !== 'bi' ? undefined : q.te }), published: q.published ?? { subject: GENERAL, difficulty: 'general' as const }, id: 'preview', createdAt: '' };
+  /** A new question picks its tests and quizzes with the boxes; other questions tick their quizzes. */
+  const tiled = isNew && !inTest;
   const togglePool = (p: QuizPool, on: boolean) => set({ quizPools: on ? [...(q.quizPools ?? []), p] : (q.quizPools ?? []).filter((x) => x !== p) });
 
   return (
@@ -239,37 +255,27 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
         </div>
       ) : (
         <div className="grid gap-5">
-          {isNew && !inTest && (
-            <div>
-            <div role="group" aria-label="Add this question to" className="grid gap-2.5 sm:grid-cols-2">
-              {([
-                ['category', 'Category tests', 'Into the question bank, and into a test if you pick one.', <LuLayers key="i" className="h-5 w-5" />],
-                ['premium', `Premium Preparation Mock (${inr(lookup.settings().premiumMockPrice)})`, 'Into a Premium mock, or start a new one.', <LuCrown key="i" className="h-5 w-5" />],
-              ] as const).map(([val, label, text, icon]) => (
-                <button key={val} type="button" aria-pressed={target === val} disabled={target === val && !canBeQuizOnly} onClick={() => setTarget(target === val ? 'none' : val)}
-                  className={cn('flex items-start gap-3 rounded-xl border-2 bg-surface p-3 text-left transition-colors', target === val ? (val === 'premium' ? 'border-marker' : 'border-pen') : 'border-line hover:border-line-strong')}>
-                  <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', val === 'premium' ? 'bg-marker-50 text-marker-ink' : 'bg-pen-50 text-pen')}>{icon}</span>
-                  <span><span className="block text-[14px] font-bold text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] text-ink-3">{text}</span></span>
-                </button>
-              ))}
-            </div>
-            <p className="mt-2 text-[13px] text-ink-3">{target === 'none' ? 'Quiz only: tick one or more quizzes below. The question won’t be in any test.'
-              : canBeQuizOnly ? 'Only for a quiz? Select the highlighted box again to turn it off, then tick the quizzes below.'
-                : 'Quiz-only questions need the type Single answer, True or false, or Question and answer.'}</p>
-            </div>
+          {tiled && (
+            <section>
+              <h3 className="mb-2.5 text-[15px] font-bold text-ink">Where does the question go? <span className="font-medium text-ink-3">Choose one or more.</span></h3>
+              <DestinationTiles value={dests} onToggle={toggleDest} label="Where the question goes" locked={(d) => !canBeQuizOnly && testDests.length === 1 && testDests[0] === d} />
+              <p className="mt-2 text-[13px] text-ink-3">{dests.length > 0 && <>Going to <b className="text-ink">{joinNames(dests.map(destinationName))}</b>. The question is saved once. </>}
+                {!canBeQuizOnly ? 'A question of this type needs a test: quiz-only questions are Single answer, True or false, or Question and answer.'
+                  : testDests.length ? 'Select a box again to turn it off.' : dests.length ? 'It won’t be in any test.' : ''}</p>
+              {errors.where && <p role="alert" className="mt-2 text-[13px] font-medium text-wrong">{errors.where}</p>}
+            </section>
           )}
           <fieldset className="rounded-xl border border-line p-4">
-            <legend className="px-1 text-[13px] font-medium text-ink-2">Quizzes and access</legend>
-            <p className="mb-3 text-[13px] text-ink-3">Tick any quizzes, or none. The question is saved once, however many you tick.</p>
+            <legend className="px-1 text-[13px] font-medium text-ink-2">{tiled ? 'Access' : 'Quizzes and access'}</legend>
+            {!tiled && <p className="mb-3 text-[13px] text-ink-3">Tick any quizzes, or none. The question is saved once, however many you tick.</p>}
             <div className="flex flex-wrap gap-x-6 gap-y-3">
-              {POOLS.map((p) => <Checkbox key={p} checked={!!q.quizPools?.includes(p)} onChange={(on) => togglePool(p, on)} label={<span className="font-semibold text-ink">{POOL_NAMES[p]}</span>} />)}
+              {!tiled && POOLS.map((p) => <Checkbox key={p} checked={!!q.quizPools?.includes(p)} onChange={(on) => togglePool(p, on)} label={<span className="font-semibold text-ink">{POOL_NAMES[p]}</span>} />)}
               <Checkbox checked={!!q.premium} onChange={(premium) => set({ premium })} label={<span className="inline-flex items-center gap-1 font-semibold text-ink"><LuCrown className="h-4 w-4 text-marker-ink" />Premium</span>} />
             </div>
             {q.quizPools?.includes('today') && <p className="mt-3 text-[13px] text-ink-3">Today’s quiz shows new questions first on the day you add them, then keeps them in the daily mix. A signed-in student never gets the same one twice.</p>}
             {q.premium && <p className="mt-3 text-[13px] text-ink-3">Premium: in quizzes, only students in their free trial, students who have bought a test and lifetime logins see it. In a test, the test’s own price decides.</p>}
-            {errors.where && <p role="alert" className="mt-3 text-[13px] font-medium text-wrong">{errors.where}</p>}
           </fieldset>
-          {isNew && !inTest && target === 'category' && (
+          {tiled && toCategory && (
             <Field label="Also add to a test" optional hint="Leave it in the question bank only, or add it to the end of a test in this category.">{(p) => (
               <Select {...p} value={testId} onChange={(e) => setTestId(e.target.value)}>
                 <option value="">Question bank only</option>
@@ -277,15 +283,15 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
               </Select>
             )}</Field>
           )}
-          {isNew && target === 'premium' && (
+          {tiled && toPremium && (
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Premium Preparation Mock" hint="Premium mocks are filed under Mixed Bag, like uploaded premium papers.">{(p) => (
-                <Select {...p} value={testId} onChange={(e) => setTestId(e.target.value)}>
+              <Field label="Premium Preparation Mock" hint="Pick a mock, or start a new one with this question.">{(p) => (
+                <Select {...p} value={premiumId} onChange={(e) => setPremiumId(e.target.value)}>
                   <option value="">Start a new Premium mock</option>
                   {premiumMocks.map((t) => <option key={t.id} value={t.id}>{t.title}{t.status === 'draft' ? ' (draft)' : ''}, {t.questionIds.length} questions</option>)}
                 </Select>
               )}</Field>
-              {!testId && <Field label="Name of the new Premium mock" error={errors.mock}>{(p) => <Input {...p} value={mockName} onChange={(e) => setMockName(e.target.value)} placeholder="e.g. Group 2 Full Mock 1" />}</Field>}
+              {!premiumId && <Field label="Name of the new Premium mock" error={errors.mock}>{(p) => <Input {...p} value={mockName} onChange={(e) => setMockName(e.target.value)} placeholder="e.g. Group 2 Full Mock 1" />}</Field>}
             </div>
           )}
           <div role="radiogroup" aria-label="Question language">
@@ -319,7 +325,7 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
                 <option value="qa">Question and answer (quizzes only)</option>
               </Select>
             )}</Field>
-            {isNew && target === 'premium' ? (
+            {tiled && premiumOnly ? (
               <Field label="Category">{(p) => <Input {...p} value={lookup.category(q.categoryId)?.name ?? ''} disabled />}</Field>
             ) : (
               <Field label="Category" error={errors.category}>{(p) => (

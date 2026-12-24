@@ -4,7 +4,7 @@ import { GENERAL, type Lang, type Level, type Question, type QuestionType, type 
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
 import { hasTelugu, inLanguage, isTeluguScript, langCounts } from '@/lib/lang';
 import { LanguageButtons } from '@/components/language-buttons';
-import { questionKey } from '@/lib/duplicates';
+import { questionKey, savedWhere } from '@/lib/duplicates';
 import { AR_OPTIONS, fixedOptionsFor } from '@/lib/question-types';
 import { LEVELS, levelName } from '@/lib/sections';
 import { subcategoryOptions } from './tag-pickers';
@@ -218,7 +218,8 @@ export function QuestionEditor({ initial, onClose, onSaved, title, note, inTest 
     if (answerOnly && isNew && ((toCategory && testId) || toPremium)) e.correct = 'A test needs options to choose from. Pick another question type, or leave it out of the test.';
     if (teluguOnly && q.text.trim() && !isTeluguScript(q.text)) e.text = 'Telugu only: write the question in Telugu.';
     // The same question (text, options and answer) can't be added twice.
-    if (q.text.trim() && lookup.questions().some((x) => x.id !== q.id && questionKey(x) === questionKey(q))) e.text = 'This question is already in the question bank, with the same options and answer.';
+    const same = q.text.trim() ? lookup.questions().find((x) => x.id !== q.id && questionKey(x) === questionKey(q)) : undefined;
+    if (same) e.text = `This question is already in the question bank, with the same options and answer: ${savedWhere(same, (id) => lookup.category(id)?.name).where}.`;
     if (isNew && toPremium && !premiumId && mockName.trim().length < 3) e.mock = 'Name the new Premium Preparation Mock (at least 3 characters), or pick an existing one.';
     if (isNew && !inTest && !dests.length) e.where = 'Choose at least one place for the question.';
     setErrors(e);

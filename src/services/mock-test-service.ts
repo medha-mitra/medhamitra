@@ -336,18 +336,32 @@ export const testService = {
    */
   async importPaper(input: {
     categoryId: string; bankOnly: boolean; premium?: boolean;
-    groups: { name: string; questions: NewQuestion[] }[];
+    /** `savedId`: a question already in the bank, used as it is instead of being saved again. */
+    groups: { name: string; questions: (NewQuestion | { savedId: string })[] }[];
     /** Beside the category tests: one Premium mock with this name, holding every question. */
     premiumMock?: string;
     /** The quizzes the questions carry in quizPools (used for the activity note). */
     quizPools?: QuizPool[];
     /** Publish the new tests now, so students see them straight away (otherwise they are drafts). */
     publish?: boolean;
-  }): Promise<{ tests: Test[]; questionCount: number }> {
+  }): Promise<{ tests: Test[]; questionCount: number; newCount: number }> {
     await latency(700, 1100);
     const now = new Date().toISOString();
     const s = db.read();
-    const created = input.groups.map((g) => ({ name: g.name.trim(), questions: g.questions.map((q) => withDefaults(q, uid('q'), now)) }));
+    const fresh: Question[] = [];
+    const reused = new Set<string>();
+    const created = input.groups.map((g) => ({ name: g.name.trim(), questions: g.questions.map((q) => {
+      if ('savedId' in q) {
+        const old = s.questions.find((x) => x.id === q.savedId);
+        if (!old) throw new Error('A saved question in this paper was just deleted. Upload the paper again.');
+        reused.add(old.id);
+        return old;
+      }
+      const made = withDefaults(q, uid('q'), now);
+      fresh.push(made);
+      return made;
+    }) }));
+    const pools = input.quizPools ?? [];
     const testOf = (g: { name: string; questions: Question[] }, premium: boolean): Test => ({
       // Premium mocks are filed under Mixed Bag, whatever category their questions are in.
       id: uid('t'), title: g.name, categoryId: premium ? lookupMixedCategoryId() : input.categoryId, subject: GENERAL,
@@ -368,11 +382,13 @@ export const testService = {
     const count = created.reduce((n, g) => n + g.questions.length, 0);
     await live.save((d) => ({
       ...d,
-      questions: [...created.flatMap((g) => g.questions), ...d.questions],
+      // Saved questions only gain the quizzes chosen for this paper.
+      questions: [...fresh, ...d.questions.map((q) => (reused.has(q.id) && pools.some((p) => !q.quizPools?.includes(p))
+        ? stampToday({ ...q, quizPools: [...new Set([...(q.quizPools ?? []), ...pools])] }, q) : q))],
       tests: [...tests, ...d.tests],
       activity: [{ id: uid('ac'), kind: 'upload', text: `${count} questions ${quizNames ? `added to ${quizNames}` : 'imported'}${tests.length ? `${quizNames ? ' and' : ''} into ${tests.length} ${input.publish ? 'published' : 'draft'} test${tests.length > 1 ? 's' : ''}` : ''}`, at: now }, ...d.activity],
     }));
-    return { tests, questionCount: count };
+    return { tests, questionCount: count, newCount: fresh.length };
   },
 
   /** Appends one question to the end of a test (single question → a category test or a Premium mock). */

@@ -84,6 +84,8 @@ export const lookup = {
   purchases: () => db.read().purchases,
   premiumCount: () => db.read().tests.filter((t) => t.kind === 'premium').length,
   questions: () => db.read().questions,
+  /** Every test the signed-in person may see (all of them, for an admin). */
+  tests: () => db.read().tests,
   /** The section (subcategory + level) students see a test in, from published question tags. */
   section: (test: Test) => sectionOf(test, db.read().questions),
 };

@@ -1,4 +1,4 @@
-import { GENERAL, type ExtractedQuestion, type Question } from '@/types';
+import { GENERAL, type ExtractedQuestion, type Question, type QuizPool, type Test } from '@/types';
 import { LETTERS, answerLetters } from './question-types';
 
 /**
@@ -23,37 +23,55 @@ export const savedWhere = (q: Pick<Question, 'categoryId' | 'subject'>, category
   return { category, where: q.subject && q.subject !== GENERAL ? `${category} › ${q.subject}` : category };
 };
 
-const PICTURE = 'The same words are already in the question bank, with a picture: ';
-const isDupMessage = (m: string) => m.startsWith(PICTURE) || m.startsWith('Same question, options and answer as question ');
+/** Where a paper is going. A question may be in each kind of place once: category tests, Premium mocks, and each quiz. */
+export interface PaperPlaces { category: boolean; premium: boolean; pools: QuizPool[] }
+export interface SavedQuestions { questions: Question[]; tests: Pick<Test, 'title' | 'kind' | 'questionIds'>[]; quizName: (p: QuizPool) => string }
+
+const TWICE = 'Already in ';
+const isDupMessage = (m: string) => m.startsWith(TWICE) || m.startsWith('Same question, options and answer as question ');
+/** The row's only problem is that it is a repeat. */
+export const onlyRepeated = (r: Pick<ExtractedQuestion, 'errors'>) => r.errors.length > 0 && r.errors.every(isDupMessage);
 
 /**
- * Compares uploaded rows with the question bank and with earlier rows in the same paper.
- * A question that is already saved isn't a mistake: the row remembers it (`saved`), so the paper uses that one
- * question instead of storing a second copy. Repeats inside the paper are errors. So are saved questions with a
- * picture, because the pictures can't be compared.
+ * Stops the same question going into the same kind of place twice: a category test question can't go into another
+ * category test, but it can go into a Premium mock, and the other way round. A question allowed in that is already
+ * saved is remembered (`saved`), so the paper uses that one record instead of storing a second copy.
+ * Repeats inside the paper are errors too.
  */
-export function markDuplicates(rows: ExtractedQuestion[], bank: Question[], categoryName: (id: string) => string | undefined, categoryId?: string): ExtractedQuestion[] {
-  const existing = new Map<string, Question>();
-  for (const q of bank) {
-    const k = questionKey(q);
-    // When the bank already holds it twice, use the one in the paper's own category.
-    if (!existing.has(k) || (q.categoryId === categoryId && existing.get(k)!.categoryId !== categoryId)) existing.set(k, q);
+export function markDuplicates(rows: ExtractedQuestion[], bank: SavedQuestions, to: PaperPlaces): ExtractedQuestion[] {
+  const existing = new Map<string, Question[]>();
+  for (const q of bank.questions) { const k = questionKey(q); const same = existing.get(k); if (same) same.push(q); else existing.set(k, [q]); }
+  /** Question → the first test of each kind it is in. */
+  const inTest = { category: new Map<string, string>(), premium: new Map<string, string>() };
+  for (const t of bank.tests) {
+    const m = inTest[t.kind === 'premium' ? 'premium' : 'category'];
+    for (const id of t.questionIds) if (!m.has(id)) m.set(id, t.title);
   }
   const seen = new Map<string, number>();
   return rows.map((r) => {
     const errors = r.errors.filter((m) => !isDupMessage(m));
     let saved: ExtractedQuestion['saved'];
+    let repeatOf: string | undefined;
     if (r.text.trim()) {
       const k = rowKey(r);
-      const old = existing.get(k);
+      const same = existing.get(k) ?? [];
+      const title = (kind: 'category' | 'premium') => same.map((q) => inTest[kind].get(q.id)).find(Boolean);
+      const category = to.category ? title('category') : undefined;
+      const premium = to.premium ? title('premium') : undefined;
+      const quizOnly = !to.category && !to.premium && to.pools.length > 0;
       if (seen.has(k)) errors.push(`Same question, options and answer as question ${seen.get(k)} in this paper.`);
-      else if (old) {
-        const at = savedWhere(old, categoryName);
-        if (old.imageDataUrl || r.image?.trim() || r.imageDataUrl) errors.push(`${PICTURE}${at.where}.`);
-        else saved = { id: old.id, ...at };
+      else if (category) { repeatOf = category; errors.push(`${TWICE}a category test: ${category}.`); }
+      else if (premium) { repeatOf = premium; errors.push(`${TWICE}a Premium mock: ${premium}.`); }
+      else if (quizOnly && same.some((q) => to.pools.every((p) => q.quizPools?.includes(p)))) {
+        repeatOf = to.pools.map(bank.quizName).join(', ');
+        errors.push(`${TWICE}${repeatOf}.`);
+      } else {
+        // Pictures can't be compared, so a question with one is saved as its own question.
+        const old = same.find((q) => !q.imageDataUrl);
+        if (old && !r.image?.trim() && !r.imageDataUrl) saved = { id: old.id };
       }
       if (!seen.has(k)) seen.set(k, r.number);
     }
-    return { ...r, errors, saved };
+    return { ...r, errors, saved, repeatOf };
   });
 }

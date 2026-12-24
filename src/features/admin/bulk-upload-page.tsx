@@ -10,7 +10,7 @@ import { DestinationTiles, destinationName, inOrder, joinNames, type Destination
 import { Tabs } from '@/components/ui';
 import { navigate } from '@/app/router';
 import { adminService, lookup, testService, validateExtracted } from '@/services';
-import { markDuplicates } from '@/lib/duplicates';
+import { markDuplicates, onlyRepeated } from '@/lib/duplicates';
 import { readFileText } from '@/lib/csv';
 import { xlsxToCsv, docxToText, pdfToText } from '@/lib/file-readers';
 import { KIDS_CATEGORY_ID } from '@/data/defaults';
@@ -140,7 +140,7 @@ export function AdminBulkUploadPage() {
     catch (e) { toast({ tone: 'error', title: 'Couldn’t make the template', description: (e as Error).message }); }
     finally { setTplBusy(null); }
   };
-  const [result, setResult] = useState<{ tests: Test[]; count: number; reused: number; skipped: number } | null>(null);
+  const [result, setResult] = useState<{ tests: Test[]; count: number; known: number; skipped: number } | null>(null);
   // Premium mocks are filed under Mixed Bag and listed in their own Premium section. Questions that also go
   // somewhere else are filed under the category chosen here; only-Kids-quiz questions under the Kids category.
   const categoryId = premiumOnly ? lookup.mixedCategoryId() : kidsOnly ? KIDS_CATEGORY_ID : target.categoryId;
@@ -167,7 +167,8 @@ export function AdminBulkUploadPage() {
     setPaper(picked);
   };
 
-  const markSaved = (rs: ExtractedQuestion[]) => markDuplicates(rs, lookup.questions(), (id) => lookup.category(id)?.name, categoryId);
+  const markSaved = (rs: ExtractedQuestion[]) => markDuplicates(rs, { questions: lookup.questions(), tests: lookup.tests(), quizName: (p) => QUIZ_NAMES[p] },
+    { category: dests.includes('category'), premium: dests.includes('premium'), pools });
 
   // Simulated upload progress, then extraction stages.
   useEffect(() => {
@@ -190,10 +191,10 @@ export function AdminBulkUploadPage() {
       ({ rows: r, simulated: sim }) => setTimeout(() => {
         if (!alive) return;
         // Every row starts with the default subcategory and level from setup (General unless changed).
-        // Questions already in the question bank (same question, options and answer) are matched to the saved one.
+        // The same question can't go into the same kind of test twice.
         const marked = markSaved(r.map((x) => ({ ...x, subject: noTags ? GENERAL : target.subject, difficulty: noTags ? 'general' : target.difficulty })));
         setRows(marked);
-        setSimulated(sim); setOpenRows(new Set(marked.filter((x) => x.errors.length).map((x) => x.number)));
+        setSimulated(sim); setOpenRows(new Set(marked.filter((x) => x.errors.length && !onlyRepeated(x)).map((x) => x.number)));
         setPerTest(r.length > QUESTIONS_PER_TEST && !premium ? QUESTIONS_PER_TEST : 0); setStep('review');
       }, 600 * stages.length + 200),
       (e: Error) => { if (alive) { setFileError(e.message); setStep('setup'); } },
@@ -239,10 +240,9 @@ export function AdminBulkUploadPage() {
 
   const invalid = rows.filter((r) => r.errors.length);
   const valid = rows.filter((r) => !r.errors.length);
-  /** Already in the question bank: used from there, not saved again. */
-  const saved = valid.filter((r) => r.saved);
-  const savedIn = Object.entries(saved.reduce<Record<string, number>>((n, r) => ({ ...n, [r.saved!.category]: (n[r.saved!.category] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
-  const savedOnlyBank = bankOnly && !pools.length;
+  /** Questions that a test (or quiz) of the same kind already has. */
+  const repeats = rows.filter((r) => r.repeatOf);
+  const repeatedIn = Object.entries(repeats.reduce<Record<string, number>>((n, r) => ({ ...n, [r.repeatOf!]: (n[r.repeatOf!] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
 
   const confirmImport = async () => {
     if (invalid.length && !skipInvalid) { toast({ tone: 'error', title: `${invalid.length} questions still need fixes`, description: 'Fix them, or choose to skip them.' }); return; }
@@ -251,13 +251,13 @@ export function AdminBulkUploadPage() {
     setImporting(true);
     const payload = groups.map((g) => ({
       name: names[g.index] || defaultName(g.index),
-      questions: g.rows.filter(({ r }) => !r.errors.length).map(({ r }) => r.saved ? { savedId: r.saved.id } : ({ ...toQuestion(r, categoryId), ...(pools.length ? { quizPools: pools, published: { subject: r.subject || GENERAL, difficulty: r.difficulty || 'general' } } : {}) })),
+      questions: g.rows.filter(({ r }) => !r.errors.length).map(({ r }) => r.saved ? { savedId: r.saved.id, te: toQuestion(r, categoryId).te, optionTexts: r.options } : ({ ...toQuestion(r, categoryId), ...(pools.length ? { quizPools: pools, published: { subject: r.subject || GENERAL, difficulty: r.difficulty || 'general' } } : {}) })),
     })).filter((g) => g.questions.length);
     let res: Awaited<ReturnType<typeof testService.importPaper>>;
     try { res = await testService.importPaper({ categoryId, premium, bankOnly: bankOnly || quizOnly, groups: payload, premiumMock: extraMock ? mockName.trim() || mockDefault : undefined, quizPools: pools, publish: publishNow }); }
     catch (e) { toast({ tone: 'error', title: 'Nothing was imported', description: (e as Error).message }); return; }
     finally { setImporting(false); }
-    setResult({ tests: res.tests, count: res.questionCount, reused: res.questionCount - res.newCount, skipped: invalid.length });
+    setResult({ tests: res.tests, count: res.questionCount, known: valid.length - res.questionCount, skipped: invalid.length });
     setStep('done');
   };
 
@@ -490,11 +490,11 @@ export function AdminBulkUploadPage() {
                 {paperLang === 'te' && <Badge tone="right"><LuLanguages className="h-3 w-3" />Telugu only</Badge>}
                 {pools.map((p) => <Badge key={p} tone="pen">{destinationName(p)}</Badge>)}
               </div>
-              {saved.length > 0 && (
-                <div className="mt-4 rounded-xl border border-pen/25 bg-surface p-3 text-[13px] text-ink-2">
-                  <p className="font-bold text-ink"><span className="tabular">{saved.length}</span> {saved.length > 1 ? 'questions are' : 'question is'} already in the question bank</p>
-                  <p className="mt-0.5">Found in: {savedIn.map(([name, n]) => `${name} (${n})`).join(', ')}.</p>
-                  <p className="mt-0.5 text-ink-3">{savedOnlyBank ? 'Nothing changes for them.' : 'The saved questions are used here too. They stay in their category, and no second copy is made.'}</p>
+              {repeats.length > 0 && (
+                <div role="status" className="mt-4 rounded-xl border border-wrong/25 bg-surface p-3 text-[13px] text-ink-2">
+                  <p className="font-bold text-ink"><span className="tabular">{repeats.length}</span> of {rows.length} questions can’t be added again</p>
+                  <p className="mt-0.5">Already in: {repeatedIn.map(([name, n]) => `${name} (${n})`).join(', ')}.</p>
+                  <p className="mt-0.5 text-ink-3">{valid.length ? 'Skip them to import the rest.' : 'There’s nothing new to import from this paper.'}</p>
                 </div>
               )}
             </section>
@@ -555,13 +555,12 @@ export function AdminBulkUploadPage() {
                               ? <RowEditor r={r} quiz={quizOnly} onChange={(patch) => update(i, patch)} onRetype={(t) => retype(i, t)} />
                               : <RowSummary r={r} quiz={quizOnly} />}
                             <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
-                              {!noTags && !r.saved && <TagPickers categoryId={categoryId} subject={r.subject ?? GENERAL} difficulty={r.difficulty ?? 'general'} label={`question ${r.number}`}
+                              {!noTags && <TagPickers categoryId={categoryId} subject={r.subject ?? GENERAL} difficulty={r.difficulty ?? 'general'} label={`question ${r.number}`}
                                 onChange={(t) => setRows((rs) => rs.map((x, j) => (j === i ? { ...x, ...t } : x)))} />}
                               {r.te && !r.te.text.trim() && <Badge tone="outline">Telugu missing</Badge>}
                               {r.answer && <Badge tone={r.answerSource === 'manual' ? 'violet' : 'neutral'}>
                                 {quizOnly && r.options.length === 1 ? 'Answer' : `Answer ${answerLabel(r)}`} {r.answerSource === 'manual' ? 'set by you' : 'from paper'}
                               </Badge>}
-                              {r.saved && !r.errors.length && <span className="inline-flex items-center gap-1 font-semibold text-pen"><LuInfo className="h-3.5 w-3.5" />Already in the question bank: {r.saved.where}</span>}
                               {r.errors.map((e) => <span key={e} className="inline-flex items-center gap-1 font-semibold text-wrong"><LuCircleAlert className="h-3.5 w-3.5" />{e}</span>)}
                             </div>
                           </div>
@@ -630,7 +629,7 @@ export function AdminBulkUploadPage() {
             <h2 className="mt-5 font-display text-2xl font-semibold">{pools.length ? `${result.count} questions added to ${joinNames(pools.map((p) => QUIZ_NAMES[p]))}` : `${result.count} questions imported`}</h2>
             <p className="mt-2 text-ink-3">
               {result.skipped ? `${result.skipped} questions with problems were skipped. ` : ''}
-              {result.reused ? `${result.reused} of them were already in the question bank, so they weren’t saved again. ` : ''}
+              {result.known ? `${result.known} were in the question bank before. ` : ''}
               {result.tests.length
                 ? result.tests[0].status === 'published'
                   ? `${madeTests} published${toCategory ? ` (category tests are under ${category?.name})` : ''}. Students can find ${result.tests.length > 1 ? 'them' : 'it'} in Explore now.`

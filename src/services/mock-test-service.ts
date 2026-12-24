@@ -336,25 +336,26 @@ export const testService = {
    */
   async importPaper(input: {
     categoryId: string; bankOnly: boolean; premium?: boolean;
-    /** `savedId`: a question already in the bank, used as it is instead of being saved again. */
-    groups: { name: string; questions: (NewQuestion | { savedId: string })[] }[];
+    /** `savedId`: a question already in the bank, used instead of being saved again (it gains the paper's Telugu if it has none). */
+    groups: { name: string; questions: (NewQuestion | { savedId: string; te?: Question['te']; optionTexts: string[] })[] }[];
     /** Beside the category tests: one Premium mock with this name, holding every question. */
     premiumMock?: string;
     /** The quizzes the questions carry in quizPools (used for the activity note). */
     quizPools?: QuizPool[];
     /** Publish the new tests now, so students see them straight away (otherwise they are drafts). */
     publish?: boolean;
-  }): Promise<{ tests: Test[]; questionCount: number; newCount: number }> {
+  }): Promise<{ tests: Test[]; questionCount: number }> {
     await latency(700, 1100);
     const now = new Date().toISOString();
     const s = db.read();
     const fresh: Question[] = [];
-    const reused = new Set<string>();
+    const reused = new Map<string, Question['te']>();
     const created = input.groups.map((g) => ({ name: g.name.trim(), questions: g.questions.map((q) => {
       if ('savedId' in q) {
         const old = s.questions.find((x) => x.id === q.savedId);
         if (!old) throw new Error('A saved question in this paper was just deleted. Upload the paper again.');
-        reused.add(old.id);
+        const sameOrder = old.options.length === q.optionTexts.length && old.options.every((o, i) => o.text.trim().toLowerCase() === q.optionTexts[i].trim().toLowerCase());
+        reused.set(old.id, !old.te?.text.trim() && sameOrder ? q.te : undefined);
         return old;
       }
       const made = withDefaults(q, uid('q'), now);
@@ -382,13 +383,17 @@ export const testService = {
     const count = created.reduce((n, g) => n + g.questions.length, 0);
     await live.save((d) => ({
       ...d,
-      // Saved questions only gain the quizzes chosen for this paper.
-      questions: [...fresh, ...d.questions.map((q) => (reused.has(q.id) && pools.some((p) => !q.quizPools?.includes(p))
-        ? stampToday({ ...q, quizPools: [...new Set([...(q.quizPools ?? []), ...pools])] }, q) : q))],
+      // Saved questions only gain the quizzes chosen for this paper, and Telugu they didn’t have.
+      questions: [...fresh, ...d.questions.map((q) => {
+        const te = reused.get(q.id);
+        if (!reused.has(q.id) || (!te && pools.every((p) => q.quizPools?.includes(p)))) return q;
+        return stampToday({ ...q, ...(te ? { te } : {}), quizPools: [...new Set([...(q.quizPools ?? []), ...pools])] }, q);
+      })],
       tests: [...tests, ...d.tests],
       activity: [{ id: uid('ac'), kind: 'upload', text: `${count} questions ${quizNames ? `added to ${quizNames}` : 'imported'}${tests.length ? `${quizNames ? ' and' : ''} into ${tests.length} ${input.publish ? 'published' : 'draft'} test${tests.length > 1 ? 's' : ''}` : ''}`, at: now }, ...d.activity],
     }));
-    return { tests, questionCount: count, newCount: fresh.length };
+    // Question bank only: just the ones that weren't in it yet.
+    return { tests, questionCount: input.bankOnly && !pools.length ? fresh.length : count };
   },
 
   /** Appends one question to the end of a test (single question → a category test or a Premium mock). */

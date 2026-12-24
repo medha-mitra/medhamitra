@@ -7,6 +7,8 @@
 
 import { applyAnswerKeys, splitAnswerKeys } from './answer-key';
 
+const LETTERS = 'ABCDEF';
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const vendor = (file: string): Promise<any> => import(/* @vite-ignore */ new URL(`/vendor/${file}`, window.location.href).href);
 
@@ -105,7 +107,7 @@ const TELUGU = /[ఀ-౿]/;
  *   (A) Godavari  (B) Krishna  (C) Kaveri  (D) Tungabhadra   (one per line or several on a line; a/b/c/d too)
  *   Answer: A        Explanation: …                          (both optional)
  * A Telugu line straight after the English question (or option) is kept as its Telugu version.
- * An answer list at the end, or after each section, fills answers that are missing (see answer-key.ts).
+ * An answer list at the end, or after each page or section, fills answers that are missing (see answer-key.ts).
  *
  * Numbered statements inside a question ("Consider the following statements: 1. … 2. …") stay part of it.
  *
@@ -132,14 +134,43 @@ export function parseTextPaper(text: string): TextQuestion[] {
   // The last form is an option stuck to the one before it: "Great Nicobar IslandB) Car Nicobar".
   const OPT = /(?:^|\s)\(?([A-Fa-f])(?:\)\s*|[.:]\s+)(?=\S)|(?<=\S)([B-F])\)(?=\s*\S)/g;
   const isOption = (l: string) => /^\(?[A-Fa-f](?:\)\s*\S|[).:]\s+)/.test(l);
+  /** "d.Tea": an option without a space after the dot. Initials look the same ("B.R. Ambedkar"), so its letter must be the next one. */
+  const TIGHT = /(?:^|\s)([A-Fa-f])\.(?=\S)/g;
+  const firstLetter = (l?: string) => l?.match(/^\(?([A-Fa-f])[).:]/)?.[1] ?? '';
+  /** Is `letter` printed properly, with a space, at the start of a later line of this question? */
+  const printedLater = (i: number, letter: string) => {
+    for (let j = i + 1; j < body.length && !START.test(body[j]); j++) if (isOption(body[j]) && firstLetter(body[j]) === letter) return true;
+    return false;
+  };
+  const isTightOption = (i: number, of: TextQuestion) => {
+    const m = body[i].match(/^([A-Fa-f])\.(?=\S)/);
+    if (!m) return false;
+    const next = LETTERS[of.options.length];
+    if (m[1].toUpperCase() !== next || printedLater(i, m[1])) return false;
+    if (next === 'D') return true;
+    // The letter after it has to follow, on this line or the next.
+    const after = String.fromCharCode(m[1].charCodeAt(0) + 1);
+    return new RegExp(`\\s${after}[.)]`).test(body[i]) || firstLetter(body[i + 1]) === after;
+  };
   /** Letters of the options as printed, so "A) … C) …" above "B) … D) …" is put in order. */
   const printed = new Map<TextQuestion, string>();
-  const splitOptions = (l: string, of?: TextQuestion) => {
+  const splitOptions = (l: string, of?: TextQuestion, line = -1) => {
     // "(A) one (B) two" or "A. one B. two" on one line. Letters only go up, so "(a)" inside an option stays text.
     const marks: { letter: string; from: number; at: number }[] = [];
-    for (const m of l.matchAll(OPT)) {
-      const letter = (m[1] ?? m[2]).toUpperCase();
+    const loose = [...l.matchAll(OPT)];
+    const lead = l.match(/^([A-Fa-f])\./)?.[1];
+    // Without a space only in papers that write "a." (not "A)"), in the same case, and when that letter isn't printed properly too.
+    const tight = !lead ? [] : [...l.matchAll(TIGHT)].filter((m) => m[1] <= (lead < 'a' ? 'D' : 'd') && (m[1] < 'a') === (lead < 'a') && !loose.some((x) => x.index === m.index));
+    const found = [...loose, ...tight].sort((a, b) => a.index - b.index);
+    const count = (c: string) => found.filter((m) => (m[1] ?? m[2]).toUpperCase() === c).length;
+    for (const m of found) {
+      let letter = (m[1] ?? m[2]).toUpperCase();
       const prev = marks[marks.length - 1];
+      const want = prev ? String.fromCharCode(prev.letter.charCodeAt(0) + 1) : '';
+      // Misprints on a line with all the options: "a. b. d. d." and "a. b. c. c."
+      if (prev && marks[0].letter === 'A' && !count(want) && !(line >= 0 && printedLater(line, m[1] < 'a' ? want : want.toLowerCase()))
+        && ((want === 'C' && letter === 'D' && count('D') > 1) || (want === 'D' && letter === 'C'))) letter = want;
+      else if (tight.includes(m) && m.index > 0 && (letter !== want || loose.some((x) => x.index > m.index && x[1] === m[1]) || (line >= 0 && printedLater(line, m[1])))) continue;
       const before = prev ? l.slice(prev.from, m.index) : '';
       // "C)" that closes a bracket, as in "(BBC)", is not an option.
       if (prev && before.split('(').length > before.split(')').length) continue;
@@ -154,6 +185,15 @@ export function parseTextPaper(text: string): TextQuestion[] {
 
   const START = /^(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[.)]\s*(.*)$/i;
   const numberOf = (l: string) => { const m = /^\d+\.\d/.test(l) ? null : l.match(START); return m ? Number(m[1]) : 0; };
+  /** Words followed by all four options on one line, with nothing but the next question after them. */
+  const allInline = (i: number, l: string) => {
+    const m = l.match(/^(.+?)\s+(\(?a[).]\s*\S.*?\s\(?b[).]\s*\S.*?\s\(?[cd][).]\s*\S.*?\s\(?d[).]\s*\S.*)$/) ?? l.match(/^(.+?)\s+(\(?A[).]\s*\S.*?\s\(?B[).]\s*\S.*?\s\(?[CD][).]\s*\S.*?\s\(?D[).]\s*\S.*)$/);
+    if (!m) return null;
+    for (let j = i + 1; j < body.length && !START.test(body[j]); j++) if (isOption(body[j])) return null;
+    return { text: m[1], options: m[2] };
+  };
+  /** This question's option letters are small: a. b. c. */
+  let small = false;
   /** Last numbered statement inside the question being read (0 = none). */
   let statement = 0;
   /**
@@ -176,7 +216,7 @@ export function parseTextPaper(text: string): TextQuestion[] {
     let start = l.match(START);
     // A wrapped "6.7%" is not question 6.
     if (start && q && /^\d+\.\d/.test(l) && Number(start[1]) !== (statement && !q.options.length ? statement : q.number) + 1) start = null;
-    const opt = isOption(l);
+    const opt = isOption(l) || (!!q && isTightOption(i, q));
     if (start && q && !afterKey && !q.options.length && !q.answer && mode === 'text' && !/true|false/i.test(q.type ?? '')) {
       const n = Number(start[1]);
       const inside = statement ? n === statement + 1 || n !== q.number + 1 : n === 1 && startsStatements(i, q.number, q.text);
@@ -208,7 +248,9 @@ export function parseTextPaper(text: string): TextQuestion[] {
       mode = 'text';
       // Options written on the same line as the question
       const inline = tagged.rest.match(/^(.*?)\s+\(?[Aa][).]\s+(.*)$/);
-      if (inline && /\(?[Bb][).]\s+/.test(inline[2])) { q.text = inline[1]; q.options = splitOptions(`A) ${inline[2]}`, q); mode = 'option'; }
+      const all = allInline(i, tagged.rest);
+      if (inline && /\(?[Bb][).]\s+/.test(inline[2]) && !all) { q.text = inline[1]; q.options = splitOptions(`A) ${inline[2]}`, q); mode = 'option'; }
+      else if (all) { q.text = all.text; q.options = splitOptions(all.options, q, i); mode = 'option'; }
       continue;
     }
     if (!q || afterKey) continue;
@@ -235,16 +277,26 @@ export function parseTextPaper(text: string): TextQuestion[] {
     if (image) { q.image = image[1]; continue; }
     if (opt && mode !== 'passage') {
       const telugu = TELUGU.test(l) && !!q.te && q.options.length > 0;
-      const opts = splitOptions(l, telugu ? undefined : q);
+      const opts = splitOptions(l, telugu ? undefined : q, i);
       if (telugu && q.options.length >= opts.length) { q.te!.options.push(...opts); continue; }
-      q.options.push(...opts); mode = 'option'; continue;
+      small = /[a-f]/.test(firstLetter(l)); q.options.push(...opts); mode = 'option'; continue;
     }
+    // The question's last words and all its options on one line: "… employed a. Jute b. Textiles c. Coal d.Tea".
+    const rest = mode === 'text' && !q.options.length ? allInline(i, l) : null;
+    if (rest) { q.text = `${q.text} ${rest.text}`.trim(); q.options = splitOptions(rest.options, q, i); mode = 'option'; continue; }
     if (TELUGU.test(l) && mode === 'text' && !TELUGU.test(q.text)) { q.te = { text: l, options: [] }; continue; }
     if (mode === 'explanation') q.explanation += ` ${l}`;
     else if (mode === 'passage') q.passage = `${q.passage ?? ''}${q.passage ? '\n' : ''}${l}`;
     else if (mode === 'assertion') q.assertion += ` ${l}`;
     else if (mode === 'reason') q.reason += ` ${l}`;
-    else if (mode === 'option' && q.options.length) q.options[q.options.length - 1] += ` ${l}`;
+    else if (mode === 'option' && q.options.length) {
+      // A long option that wraps, with the next option printed after it: "… State Assemblies d. Land Reforms".
+      const next = LETTERS[q.options.length] ?? '';
+      const c = small ? next.toLowerCase() : next;
+      const at = c && !printedLater(i, c) && !q.te ? l.search(new RegExp(`\\s\\(?${c}[.)]\\s*\\S`)) : -1;
+      q.options[q.options.length - 1] += ` ${at > 0 ? l.slice(0, at) : l}`;
+      if (at > 0) q.options.push(...splitOptions(l.slice(at).trim(), q, i));
+    }
     else if (statement && /^(?:which|select|choose|how many|code|pick|identify|mark|పై|సరైన|ఏది|ఏవి|ఎన్ని)/i.test(l)) (q.te ?? q).text += `\n${l}`;
     else if (q.te && TELUGU.test(l)) q.te.text += ` ${l}`;
     else q.text = q.text ? `${q.text} ${l}` : l;

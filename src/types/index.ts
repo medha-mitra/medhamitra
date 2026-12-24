@@ -303,8 +303,10 @@ export interface ExtractedQuestion {
   subject?: string;
   difficulty?: Level;
   errors: string[];
-  /** Already in the question bank: that question is used, not saved again. `where` is its category (and subcategory). */
-  saved?: { id: string; category: string; where: string };
+  /** Already in the question bank: that question is used, not saved again. */
+  saved?: { id: string };
+  /** The test (or quiz) of the same kind that already has this question. */
+  repeatOf?: string;
 }
 
 /** A question a student saved to revise later. */

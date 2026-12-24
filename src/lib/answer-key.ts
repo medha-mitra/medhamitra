@@ -1,5 +1,5 @@
 /**
- * Answer lists printed away from the questions, usually at the bottom of a paper:
+ * Answer lists printed away from the questions: at the bottom of the paper, of each page, or of each section:
  *   "Answer key" / "ANSWERS (Test 1)" / "Correct answers:" / no heading at all, then
  *   "1-B, 2-C" · "1. B" · "(1) (B)" · "Q1: B" · "1. B) Godavari" · "1. Godavari" · "1. Ans: B" · "1-2" (option number)
  *   · tables (number and letter in separate cells, or a row of numbers above a row of letters)
@@ -23,44 +23,78 @@ const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' 
 
 /** A line holding only question numbers and answer letters → its tokens; anything else → null. */
 function tokens(line: string): string[] | null {
-  const s = line.replace(LABEL, ' ').replace(/\b([A-F])\s*(?:,|&|\band\b|\/)\s*(?=[A-F]\b)/gi, '$1+');
+  const s = line.replace(LABEL, ' ').replace(/\b([A-F])\s*(?:,|&|\band\b|\/)\s*(?=[A-F]\b)/gi, '$1+')
+    // "1D 2B": the letter stuck to its number.
+    .replace(/\b(\d{1,3})(?=[A-F]\b)/gi, '$1 ');
   const t = s.replace(/\bQ\.?\s*(?=\d)/gi, ' ').replace(/[()[\].,:;|=\-–—]/g, ' ').trim().split(/\s+/).filter(Boolean);
   return t.every((x) => /^(?:\d{1,3}|[A-FT](?:\+[A-F])*|true|false)$/i.test(x)) ? t : null;
 }
 const isNo = (t: string) => /^\d+$/.test(t);
+
+/** "1.D  2.B  13,B" with something unreadable among them: still a line of answers, when three or more pairs fill most of it. */
+const PAIRS = new RegExp(`(?:^|[\\s,;|])(?:Q\\.?\\s*)?\\(?\\d{1,3}\\)?\\s*(?:${SEP}|,)*\\s*\\(?[A-F]\\)?(?![A-Za-z])`, 'gi');
+const mostlyPairs = (l: string) => (l.match(PAIRS) ?? []).length >= 3 && l.replace(PAIRS, '').replace(/[^\p{L}\p{N}]/gu, '').length <= l.replace(/[^\p{L}\p{N}]/gu, '').length * 0.3;
+/** One line of an answer list that has no heading. Never an option line ("A. 1  B. 2"). */
+const NAMED_ANSWER = new RegExp(`^(?:Q\\.?\\s*)?\\(?\\d{1,3}\\)?\\s*${SEP}+\\s*\\(?[A-F]\\s*[).:\\-–—]`, 'i');
+const answerLine = (l: string) => !/^\(?[A-F][).:]\s*\S/i.test(l) && (!!tokens(l) || mostlyPairs(l) || NAMED_ANSWER.test(l));
+const LONE_LABEL = /^\W*(?:ans(?:wer)?s?|key)\W*$/i;
+
+/**
+ * An answer list without a heading, starting at line i → the line after it (0 = there is none).
+ * It has to answer most of the questions since the last list; the one that ends the paper may leave some out.
+ */
+function bareList(lines: string[], i: number, asked: Set<number>): number {
+  if (!asked.size || !/^\W*(?:(?:ans(?:wer)?s?|key)\W*)?(?:Q\.?\s*(?:no\.?)?\s*)?\d/i.test(lines[i]) || !answerLine(lines[i]) || isQuestion(lines, i)) return 0;
+  let end = i;
+  while (end < lines.length && answerLine(lines[end]) && !isQuestion(lines, end)) end++;
+  const found = entries(lines.slice(i, end)).filter((e) => !isNo(e.value));
+  const hits = new Set(found.filter((e) => asked.has(e.number)).map((e) => e.number)).size;
+  const last = end === lines.length && hits >= found.length * 0.6;
+  return hits >= Math.min(2, asked.size) && (last || hits >= asked.size * 0.6) ? end : 0;
+}
 
 /** True when the numbered line is a real question: options, or a [type] tag, follow before the next number. */
 function isQuestion(lines: string[], i: number): boolean {
   if (!NUMBERED.test(lines[i])) return false;
   if (/^\S+\s*\[[^\]]{2,40}\]/.test(lines[i])) return true;
   let options = (lines[i].replace(NUMBERED, '').match(OPTION) ?? []).length > 1 ? 2 : 0;
-  for (let j = i + 1; j < lines.length && options < 2 && !NUMBERED.test(lines[j]); j++) options += (lines[j].match(OPTION) ?? []).length;
-  return options >= 2;
+  // "a.Godavari b.Krishna c.Kaveri": without spaces it takes three in a row, so initials (B.R.) don't count.
+  let tight = '';
+  for (let j = i; j < lines.length && options < 2 && (j === i || !NUMBERED.test(lines[j])); j++) {
+    const l = j === i ? lines[j].replace(NUMBERED, '') : lines[j];
+    if (j > i) options += (l.match(OPTION) ?? []).length;
+    tight += [...l.matchAll(/(?:^|\s)\(?([A-Fa-f])[).:]\s*(?=\S)/g)].map((m) => m[1].toLowerCase()).join('');
+  }
+  return options >= 2 || /a.*b.*[cd]/.test(tight);
 }
 
 /** Takes the answer lists out of a paper's lines. */
 export function splitAnswerKeys(lines: string[]): { body: string[]; blocks: KeyBlock[] } {
   const body: string[] = [];
   const blocks: KeyBlock[] = [];
+  /** Question numbers since the last list, and in the whole paper so far. */
+  let asked = new Set<number>();
+  const all = new Set<number>();
   for (let i = 0; i < lines.length; i++) {
     const m = trimMarks(lines[i]).match(HEADING);
     const inline = m?.[1]?.trim() ?? '';
     // Instructions at the top ("Answers: write clearly") are not an answer list.
-    if (!m || (inline && !PAIR_START.test(inline)) || !lines.slice(0, i).some((l) => NUMBERED.test(l))) { body.push(lines[i]); continue; }
+    if (!m || (inline && !PAIR_START.test(inline)) || !lines.slice(0, i).some((l) => NUMBERED.test(l))) {
+      const end = bareList(lines, i, asked) || bareList(lines, i, all);
+      if (end) {
+        if (LONE_LABEL.test(body[body.length - 1] ?? '')) body.pop();
+        blocks.push({ at: body.length, lines: lines.slice(i, end) });
+        asked = new Set(); i = end - 1;
+        continue;
+      }
+      const no = lines[i].match(/^(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[.)]/i);
+      if (no) { asked.add(Number(no[1])); all.add(Number(no[1])); }
+      body.push(lines[i]); continue;
+    }
     const found = inline ? [inline] : [];
     while (i + 1 < lines.length && !isQuestion(lines, i + 1)) found.push(lines[++i]);
     blocks.push({ at: body.length, lines: found });
-  }
-  if (!blocks.length) {
-    // No heading: a run of nothing but numbers and answers at the very end, covering most of the paper.
-    let from = body.length;
-    const answerLine = (l: string) => !/^\(?[A-F][).:]\s*\S/i.test(l) && (!!tokens(l) || new RegExp(`^(?:Q\\.?\\s*)?\\(?\\d{1,3}\\)?\\s*${SEP}+\\s*\\(?[A-F]\\s*[).:\\-–—]`, 'i').test(l));
-    while (from > 0 && answerLine(body[from - 1])) from--;
-    while (from < body.length && !/^(?:Q\.?\s*)?\(?\d/i.test(body[from])) from++;
-    const tail = body.slice(from);
-    const questions = new Set(body.slice(0, from).flatMap((l) => l.match(/^(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[.)]/i)?.[1] ?? [])).size;
-    const covered = entries(tail).filter((e) => !isNo(e.value)).length;
-    if (covered >= 2 && covered >= questions * 0.6) { body.length = from; blocks.push({ at: from, lines: tail }); }
+    asked = new Set();
   }
   return { body, blocks };
 }
@@ -105,7 +139,8 @@ function entries(lines: string[]): Entry[] {
     if (!first) { if (open) open.explanation += ` ${line}`; continue; }
     // Several on one line: "1. B Beta 2. C Gamma". Not "Article 21-A" inside an explanation.
     const starts = [{ number: Number(first[1]), from: first[0].length, at: 0 }];
-    for (const m of line.matchAll(new RegExp(`(?<=[\\s,;|])(?:Q\\.?\\s*)?\\(?(\\d{1,3})\\)?\\s*${SEP}+\\s*(?=${LETTER})`, 'gi'))) {
+    // In a plain row of answers, an unreadable one ("2.X") is kept apart too, so it doesn't spoil the one before it.
+    for (const m of line.matchAll(new RegExp(`(?<=[\\s,;|])(?:Q\\.?\\s*)?\\(?(\\d{1,3})\\)?\\s*${SEP}+\\s*(?=${mostlyPairs(line) ? '\\S' : LETTER})`, 'gi'))) {
       const before = line.slice(starts[starts.length - 1].from, m.index).trim();
       if (m.index <= starts[0].from || before.split(/\s+/).length > 6 || /\b(?:articles?|sections?|acts?|class|clause|schedule|list|part|no\.?)$/i.test(before)) continue;
       starts.push({ number: Number(m[1]), from: m.index + m[0].length, at: m.index });

@@ -26,19 +26,16 @@ function SettingsForm({ initial }: { initial: PlatformSettings }) {
     const e: Record<string, string> = {};
     if (!v.platformName.trim()) e.platformName = 'Enter the platform name.';
     if (!/^\S+@\S+\.\S+$/.test(v.supportEmail)) e.supportEmail = 'Enter a valid support email.';
-    if (!Number.isInteger(v.trialDays) || v.trialDays < 0 || v.trialDays > 365) e.trialDays = 'Use a whole number of days from 0 to 365.';
     if (!(v.paidTestPrice >= 1)) e.paidTestPrice = 'Enter at least ₹1.';
     if (v.premiumMockPrice < 1) e.premiumMockPrice = 'Enter at least ₹1.';
     for (const k of ['instagramUrl', 'whatsappUrl', 'facebookUrl'] as const) if (v[k] && !/^https:\/\/\S+$/.test(v[k])) e[k] = 'Use a full link starting with https://';
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true);
-    try {
-      await adminService.updateSettings({ ...v });
-      // Keep every paid test on the single paid price.
-      await testService.repriceAll();
-    } catch (x) { toast({ tone: 'error', title: 'Settings not saved', description: (x as Error).message }); return; }
-    finally { setSaving(false); }
+    await adminService.updateSettings({ ...v });
+    // Keep every paid test on the single paid price.
+    await testService.repriceAll();
+    setSaving(false);
     toast({ tone: 'success', title: 'Settings saved', description: 'Changes apply across the student site straight away.' });
   };
 
@@ -46,15 +43,15 @@ function SettingsForm({ initial }: { initial: PlatformSettings }) {
 
   return (
     <>
-      <AdminHeader title="Settings" description="Platform-wide rules for the trial, pricing and sign-ups."
+      <AdminHeader title="Settings" description="Platform-wide rules for the 7-day free trial, pricing and sign-ups."
         actions={<><DataTransfer dataset="settings" /><Button variant="secondary" disabled={!dirty || saving} onClick={() => { setV(initial); setErrors({}); }}>Discard</Button>
           <Button loading={saving} disabled={!dirty} onClick={save}>Save settings</Button></>} />
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card>
-          <CardHeader title="Free trial" description="New registrations can take every test, unlimited, for this many days" />
+          <CardHeader title="Free trial" description="Every new account gets seven days of access to all published tests." />
           <div className="space-y-4 p-5">
-            <Field label="Trial length (days)" error={errors.trialDays} hint="Applies to new sign-ups. Free tests stay unlimited after the trial; paid tests need buying.">
-              {(p) => <Input {...p} type="number" min={0} value={v.trialDays} onChange={num('trialDays')} className="max-w-[160px]" />}
+            <Field label="Trial length (days)" hint="Fixed at 7 days from account registration. After the trial, each paid test uses its existing listed price.">
+              {(p) => <Input {...p} type="number" value={7} disabled className="max-w-[160px]" />}
             </Field>
           </div>
         </Card>

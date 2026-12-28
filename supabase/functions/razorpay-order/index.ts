@@ -20,6 +20,7 @@ const WORDS: Record<string, string> = {
   privileged_free: 'Every test is free for your privileged login. Start it from the test page.',
   test_not_found: 'This test is no longer available.',
   not_signed_in: 'Please log in again.',
+  trial_active: 'Your 7-day free trial is still active. You can take this test without paying.',
 };
 const friendly = (m: string) => Object.entries(WORDS).find(([k]) => m.includes(k))?.[1] ?? m;
 
@@ -46,15 +47,29 @@ Deno.serve(async (req) => {
   const { data: pay, error } = await asStudent.rpc('create_payment', { p_test: test_id });
   if (error || !pay) return json({ error: friendly(error?.message ?? 'Could not start the payment.') }, 400);
 
-  const r = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: { Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ amount: pay.amount_inr * 100, currency: 'INR', receipt: pay.id, notes: { payment_id: pay.id, test_id, user_id: user.id } }),
-  });
-  const order = await r.json().catch(() => ({}));
+  const amountPaise = Math.round(Number(pay.amount_inr) * 100);
+  if (!Number.isSafeInteger(amountPaise) || amountPaise < 100) {
+    await admin.from('payments').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('id', pay.id);
+    return json({ error: 'The payment amount must be at least ₹1.00.' }, 400);
+  }
+
+  let r: Response;
+  let order: Record<string, unknown> = {};
+  try {
+    r = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: { Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt: pay.id, notes: { payment_id: pay.id, test_id, user_id: user.id } }),
+    });
+    order = await r.json().catch(() => ({}));
+  } catch {
+    await admin.from('payments').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('id', pay.id);
+    return json({ error: 'Could not reach Razorpay. Please try again.' }, 502);
+  }
   if (!r.ok || !order.id) {
     await admin.from('payments').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('id', pay.id);
-    return json({ error: `Razorpay couldn’t create the order: ${order?.error?.description ?? r.statusText}` }, 502);
+    const status = r.status === 401 ? 401 : 502;
+    return json({ error: r.status === 401 ? 'Razorpay rejected the server credentials. Check the Key ID and Key Secret.' : `Razorpay couldn’t create the order: ${(order.error as Record<string, unknown> | undefined)?.description ?? r.statusText}` }, status);
   }
   await admin.from('payments').update({ provider_order_id: order.id, updated_at: new Date().toISOString() }).eq('id', pay.id);
   return json({ order_id: order.id, amount: order.amount, currency: order.currency, key_id: keyId, payment_id: pay.id });
